@@ -1,2 +1,8 @@
 .lavish/
 .impeccable/
+spike/dumps/
+android/.gradle/
+android/**/build/
+android/local.properties
+android/.idea/
+android/.kotlin/
