@@ -124,6 +124,10 @@ class ShelfService : AccessibilityService() {
                     ?: return "error" to "${picked.size} matches: " + picked.joinToString(" | ") { label(it.first) }
             }
             // Instamart's Compose lists expose no scrollable node; then swipe over the whole window.
+            // Spike diagnostic: `act <actionId>` runs that action on the last labelled node exposing it
+            // (the bottom of the list, e.g. SHOW_ON_SCREEN to bring the next row into view, as TalkBack does).
+            "act" -> all.lastOrNull { n -> label(n).isNotEmpty() && n.actionList.any { it.id == arg.toIntOrNull() } }
+                ?: return "error" to "no node exposes action $arg"
             "scroll" -> all.filter { it.isScrollable }.maxByOrNull(::area)
                 ?: all.firstOrNull()
                 ?: return "error" to "no scrollable node"
@@ -144,6 +148,7 @@ class ShelfService : AccessibilityService() {
                 AccessibilityNodeInfo.ACTION_SET_TEXT,
                 Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, arg) })
             "click" -> target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            "act" -> target.performAction(arg.toInt())
             // `scroll gesture` skips the scroll action, to test the swipe on its own (spike diagnostic).
             else -> arg != "gesture" && target.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
         }
@@ -243,6 +248,7 @@ class ShelfService : AccessibilityService() {
         .put("scrollable", n.isScrollable)
         .put("editable", n.isEditable)
         .put("bounds", Rect().also(n::getBoundsInScreen).flattenToString())
+        .put("actions", JSONArray(n.actionList.map { it.id }))
 
     // Write then rename, so the Mac never reads a half-written file.
     private fun save(f: File, json: JSONObject) {
