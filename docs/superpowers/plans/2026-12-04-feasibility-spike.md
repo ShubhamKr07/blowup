@@ -652,7 +652,9 @@ class ShelfService : AccessibilityService() {
                 picked.singleOrNull()?.second
                     ?: return "error" to "${picked.size} matches: " + picked.joinToString(" | ") { label(it.first) }
             }
+            // Instamart's Compose lists expose no scrollable node; then swipe over the whole window.
             "scroll" -> all.filter { it.isScrollable }.maxByOrNull(::area)
+                ?: all.firstOrNull()
                 ?: return "error" to "no scrollable node"
             else -> return "error" to "unknown op $op"
         }
