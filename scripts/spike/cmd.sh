@@ -30,7 +30,9 @@ done
 [ -n "$res" ] || { echo "timeout: no result for $id"; exit 1; }
 
 printf '%s\n' "$res" | tee "$out/$id.result.json"
-if [ "$op" = dump ]; then adb pull "$dev/$id/dump.json" "$out/$id.json" >/dev/null; fi
+status=$(printf '%s' "$res" | python3 -c 'import json, sys; print(json.load(sys.stdin)["status"])')
+# Only an ok dump has a dump.json to pull.
+if [ "$op" = dump ] && [ "$status" = ok ]; then adb pull "$dev/$id/dump.json" "$out/$id.json" >/dev/null; fi
 adb exec-out screencap -p > "$out/$id.png"
 
-printf '%s' "$res" | python3 -c 'import json, sys; sys.exit(json.load(sys.stdin)["status"] != "ok")'
+[ "$status" = ok ]
