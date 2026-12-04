@@ -103,7 +103,8 @@ class ShelfService : AccessibilityService() {
                 val exact = hits.filter { label(it).equals(arg, ignoreCase = true) }
                 val picked = exact.ifEmpty { hits }
                     .mapNotNull { hit -> clickableAncestor(hit)?.let { hit to it } }
-                    .distinctBy { it.second }
+                    // Same on-screen rectangle = same tap target (apps sometimes stack identical copies of a screen).
+                    .distinctBy { Rect().also(it.second::getBoundsInScreen) }
                 picked.singleOrNull()?.second
                     ?: return "error" to "${picked.size} matches: " + picked.joinToString(" | ") { label(it.first) }
             }
