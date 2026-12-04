@@ -1,7 +1,7 @@
 # Feasibility Spike Findings
 
 Spec: docs/superpowers/specs/2026-12-04-feasibility-spike-design.md
-Run date: 4 Dec 2026. All apps run as guest, tablet in phone layout (1080x2400, density 420), location permission denied, delivery location set through each app's own picker to a Delhi NCR PIN.
+Run date: 4–5 Dec 2026. Blinkit as guest; Zepto and Instamart logged in (both block search for guests); tablet in phone layout (1080x2400, density 420), location permission denied, delivery location set through each app's own picker to a Delhi NCR PIN.
 
 ## Device
 
@@ -81,8 +81,8 @@ More reader fixes from the Instamart run: `scroll` swipes the whole window when 
 
 - Decision table: "Expo development build (EAS), sideloaded APK" becomes "Plain Kotlin Android app, Gradle debug APK, installed from the tablet's File Manager (no SIM: adb install is blocked)".
 - Architecture: "Native module … Expo Modules API … EAS" paragraph rewritten for a single Kotlin app.
-- Accounts: "One separate account per platform" becomes "guest mode" (no account to block); F2's login checks and F3's saved named addresses drop out; F3 sets the location through the app's picker at every PIN.
-- F2: device is a Redmi Pad 2 on HyperOS 3 / Android 16 without a SIM; setup is File Manager install, Allow restricted settings, Accessibility on; the tablet runs in phone layout during a run.
+- Accounts: "One separate account per platform" becomes "Blinkit as a guest; Zepto on a separate audit account" (Zepto's search fails for guests). F2 keeps the login check for Zepto only. F3: Blinkit as guest forgets the location after a cold start, so the location is set through the app's picker at every PIN instead of saved as named addresses.
+- F2: device is a Redmi Pad 2 on HyperOS 3 / Android 16 without a SIM; setup is File Manager install, Allow restricted settings, Accessibility on; the tablet runs in phone layout during a run, set once from a Mac over adb.
 - Open questions: remove the Galaxy A71 line.
 - Stock state: a product missing from search is reported as "not found in search", never as OOS (Blinkit hides some OOS products). Zepto's OOS products sit in a block after the ranked grid and have no rank.
 - Scope: v1 audits Blinkit and Zepto only. Instamart moves to open questions: its app hides the first grid column and search header from non-tool accessibility services and ignores accessibility swipes. Routes looked at and rejected: declaring the reader an accessibility tool (misrepresentation; Play Protect blocks non-tools that do it); Swiggy's official Instamart MCP (`search_products` has price, MRP, stock, rating and an `isPromoted` flag, but it is invite-only, "Third-party app development is not permitted at this time", lists "scraping … bulk catalogue export" as grounds for revoking access, takes no PIN and promises no app rank order); third-party web scrapers (no-website rule, terms risk); screenshot + OCR (possible, but paging still stalls). Revisit if Swiggy opens MCP access for this use.
