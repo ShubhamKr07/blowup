@@ -6,4 +6,4 @@
     android:canRetrieveWindowContent="true"
     android:canPerformGestures="true"
     android:notificationTimeout="100"
-    android:packageNames="com.grofers.customerapp,com.zeptoconsumerapp,INSTAMART_PACKAGE" />
+    android:packageNames="com.grofers.customerapp,com.zeptoconsumerapp,in.swiggy.android.instamart" />
