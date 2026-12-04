@@ -64,7 +64,7 @@ More reader fixes from the Instamart run: `scroll` swipes the whole window when 
 
 | App | Read pass | Drive pass | Decision |
 | --- | --- | --- | --- |
-| Blinkit | yes, except the star value (drawn as icons). Waived rather than failed: the PRD's Data captured table marks rating "Optional" (spec pass rule 1 would otherwise call for a milestone 1b; confirm). OOS: some OOS products are left out of search | yes, in phone layout (guest; location re-set after each cold start) | go (survival passed) |
+| Blinkit | yes, except the star value (drawn as icons). Waived rather than failed: the PRD's Data captured table marks rating "Optional" (spec pass rule 1 would otherwise call for a milestone 1b). Waiver confirmed by the user, 5 Dec. OOS: some OOS products are left out of search | yes, in phone layout (guest; location re-set after each cold start) | go (survival passed) |
 | Zepto | yes, all fields incl. star value; OOS in a separate block after the grid | yes (logged in; tap fallback for clicks) | go (survival passed) |
 | Instamart | partial: first grid column never in the tree | partial: search by deep link; paging stalls | **dropped from v1** (5 Dec, user decision) |
 
