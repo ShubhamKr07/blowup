@@ -43,6 +43,19 @@
 | `scripts/spike/test_survival.sh` | Tests `survival.sh verdict` on generated logs |
 | `docs/spike/2026-12-04-feasibility-findings.md` | Findings (date in the name = the day the spike runs) |
 
+## Execution waves (decided 4 Dec: subagents, in parallel where possible)
+
+Code steps that need no tablet run first and in parallel; every step that touches the tablet runs later, one at a time, with Shubham.
+
+| Wave | Runs in parallel | Needs |
+| --- | --- | --- |
+| A | Task 1 (Shubham, tablet setup) · Task 2 Steps 1–7 (subagent) · Task 4 Steps 1–3 (subagent) | nothing |
+| B | Task 3 Steps 1–8 (subagent) | Task 2 Steps 1–7 committed locally (shares `app/build.gradle.kts` and replaces `ShelfService.kt`) |
+| C | Task 2 Steps 8–10, then Task 3 Steps 9–14, then Task 4 Steps 4–5 (sequential, tablet) | Waves A and B |
+| D | Task 5, then Task 6 (tablet) | Wave C |
+
+In waves A and B, a subagent commits only its own files and runs no `adb` command. Task 2 Step 10's commit moves to the end of Step 7 for wave A (`git add .gitignore android/`), and Task 3's commit moves to the end of Step 8; the tablet checks in wave C then verify those commits. Per the global CLAUDE.md, code subagents run on GLM (`mcp__glm__glm_agent`) where the router advises it.
+
 ---
 
 ### Task 1: Tablet setup (manual, with the user)
@@ -54,7 +67,7 @@
 
 - [ ] **Step 1: Turn on USB debugging**
 
-On the Redmi Pad 2: Settings › About device › tap "OS version" 7 times. Sign in to (or create) a Xiaomi account on the tablet first: HyperOS only lets you turn on the next two switches with one. Then Settings › Additional settings › Developer options, and turn on:
+On the Redmi Pad 2: Settings › About device › tap "OS version" 7 times. Sign in to Shubham's personal Xiaomi account on the tablet first (decided 4 Dec): HyperOS only lets you turn on the next two switches with one. Then Settings › Additional settings › Developer options, and turn on:
 - **USB debugging**
 - **Install via USB**: without it, `adb install` fails with `INSTALL_FAILED_USER_RESTRICTED` and Task 2 stalls.
 - **USB debugging (Security settings)**: needed for `adb shell settings put` (Task 2 Step 8 fallback) and for `adb` to inject input.
@@ -69,12 +82,12 @@ Expected: `1` (Security settings on; the property name is from older MIUI builds
 
 - [ ] **Step 2: Install the three apps and log in**
 
-From the Play Store: Blinkit, Zepto, and Instamart (see decision D2 on the review page: the Swiggy app's Instamart tab, or the standalone Instamart app). Log in to each with the second phone number. Set a Delhi NCR delivery address in each.
+From the Play Store: Blinkit, Zepto, and the **standalone Instamart app** (decided 4 Dec; not the Instamart tab inside Swiggy). Log in to each with the second phone number. Set a Delhi NCR delivery address in each.
 
 - [ ] **Step 3: Record package names**
 
 Run: `adb shell pm list packages | grep -iE 'grofers|blinkit|zepto|swiggy|instamart'`
-Expected: lines like `package:com.grofers.customerapp`, `package:com.zeptoconsumerapp`, `package:in.swiggy.android`. Write down the exact three names.
+Expected: lines like `package:com.grofers.customerapp` and `package:com.zeptoconsumerapp`, plus the standalone Instamart app's package (its name isn't known in advance; ignore `in.swiggy.android` if the Swiggy app is also installed). Write down the exact three names.
 
 - [ ] **Step 4: Record versions**
 
@@ -200,7 +213,7 @@ kotlin {
 </manifest>
 ```
 
-`android/app/src/main/res/xml/shelf_service.xml` (replace the `packageNames` value with Task 1 Step 3's three names if they differ; comma-separated, no spaces):
+`android/app/src/main/res/xml/shelf_service.xml`. Replace `INSTAMART_PACKAGE` with the standalone Instamart package recorded in Task 1 Step 3, and check the other two against Task 1's list (comma-separated, no spaces). If Task 1 isn't done yet, keep the placeholder: Step 8 replaces it before installing.
 
 ```xml
 <?xml version="1.0" encoding="utf-8"?>
@@ -211,7 +224,7 @@ kotlin {
     android:canRetrieveWindowContent="true"
     android:canPerformGestures="true"
     android:notificationTimeout="100"
-    android:packageNames="com.grofers.customerapp,com.zeptoconsumerapp,in.swiggy.android" />
+    android:packageNames="com.grofers.customerapp,com.zeptoconsumerapp,INSTAMART_PACKAGE" />
 ```
 
 - [ ] **Step 4: Status screen**
@@ -333,6 +346,11 @@ Run: `cd android && ./gradlew assembleDebug`
 Expected: `BUILD SUCCESSFUL`; `android/app/build/outputs/apk/debug/app-debug.apk` exists.
 
 - [ ] **Step 8: Install and enable on the tablet**
+
+First make sure `shelf_service.xml` has Task 1's three packages (Step 3), then rebuild:
+
+Run: `grep -c INSTAMART_PACKAGE android/app/src/main/res/xml/shelf_service.xml; (cd android && ./gradlew assembleDebug)`
+Expected: `0`, then `BUILD SUCCESSFUL`.
 
 Run: `adb install -r android/app/build/outputs/apk/debug/app-debug.apk`
 Expected: `Success`.
@@ -1100,7 +1118,7 @@ User opens Zepto (`adb shell monkey -p com.zeptoconsumerapp 1`). Repeat Steps 2,
 
 - [ ] **Step 6: Instamart — Steps 2 to 4 again**
 
-User opens Instamart (inside Swiggy, tap the Instamart tab first, or the standalone app per D2). Repeat Steps 2, 3 and 4.
+User opens the standalone Instamart app. Repeat Steps 2, 3 and 4.
 
 - [ ] **Step 7: Retry failures once with a workaround**
 
