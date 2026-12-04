@@ -185,17 +185,27 @@ class ShelfService : AccessibilityService() {
     private fun swipe(n: AccessibilityNodeInfo): Boolean {
         val r = Rect().also(n::getBoundsInScreen)
         val path = Path().apply {
-            moveTo(r.exactCenterX(), r.top + r.height() * 0.8f)
-            lineTo(r.exactCenterX(), r.top + r.height() * 0.2f)
+            moveTo(r.exactCenterX(), r.top + r.height() * 0.7f)
+            for (i in 1..10) lineTo(r.exactCenterX(), r.top + r.height() * (0.7f - 0.04f * i))
         }
         return dispatchGesture(GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 400)).build(), null, null)
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 600)).build(), gestureLog, null)
     }
 
-    // With no focused window (seen on Instamart's search screen) there is no "active" window;
-    // fall back to the top application window.
-    private fun activeRoot(): AccessibilityNodeInfo? = rootInActiveWindow
-        ?: windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.maxByOrNull { it.layer }?.root
+    // ponytail: log only; the postcondition already decides ok/inconclusive.
+    private val gestureLog = object : GestureResultCallback() {
+        override fun onCompleted(d: GestureDescription?) { android.util.Log.i("ShelfService", "gesture completed") }
+        override fun onCancelled(d: GestureDescription?) { android.util.Log.w("ShelfService", "gesture cancelled") }
+    }
+
+    // The top application window is what is on screen. The "active" window can be a stale one behind it
+    // (two stacked Instamart search screens) or null (no focused window), so it is only the fallback.
+    // HyperOS also draws System UI overlays as application windows, so prefer the top target-app window.
+    private fun activeRoot(): AccessibilityNodeInfo? {
+        val roots = windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            .sortedByDescending { it.layer }.mapNotNull { it.root }
+        return roots.firstOrNull { it.packageName?.toString() in targets } ?: roots.firstOrNull() ?: rootInActiveWindow
+    }
 
     private fun nodes(): List<AccessibilityNodeInfo> {
         val out = mutableListOf<AccessibilityNodeInfo>()

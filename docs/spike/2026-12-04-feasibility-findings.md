@@ -29,7 +29,7 @@ Each cell: yes / no, plus where it is. States: in stock (IS), out of stock (OOS)
 | MRP (struck-through) | yes: `mrp` (results), `product_mrp` "MRP ₹…" (product page) | yes | yes |
 | Stock state (IS / OOS) | yes. IS: "ADD" button (`tv_title`), "Add to cart" on the product page. OOS: card description "<name> is out of stock, <size>", an "Out of stock" label and "Notify" (`tv_notify_me`). OOS items are rare in generic searches; found via a brand search. | IS yes ("ADD", "Add to Cart"); OOS not yet seen | IS yes ("add button"); OOS not yet seen |
 | Rating and count | count yes (`rating_start_view` in results, `second_tag_view` on the product page); star value **no**: drawn as icons, no number on screen or in the tree (PRD: optional) | yes: value "4.7" and count "(7k)" | yes: value "4.5" and count "2.5k" |
-| "Ad" / "Sponsored" tag | yes: a separate "Ad" node inside the card's bounds (1–5 per screen of "sunscreen" results) | not yet tested (needs search) | not yet tested (needs search) |
+| "Ad" / "Sponsored" tag | yes: a separate "Ad" node inside the card's bounds (1–5 per screen of "sunscreen" results) | yes (logged in): a "Sponsored" node inside the card, plus "Sponsored by <brand>" block headings | yes (logged in): an "Ad" node in the card (2 on the first screen) |
 
 ## Driving
 
@@ -38,15 +38,19 @@ Each cell: ok / inconclusive / error, plus the workaround and its result.
 | Command | Blinkit | Zepto | Instamart |
 | --- | --- | --- | --- |
 | click search bar | ok (`click "Search \""`, the rotating placeholder) | ok (`click "Search"`) | **not possible**: the header and search bar are hidden from the reader (see below); search opened with the deep link `https://www.swiggy.com/stores/instamart/search?custom_back=true&query=<keyword>` |
-| type keyword | ok; results load as you type | ok, but **guest search fails**: "Oops! Something went wrong" for every keyword, in both layouts, with real keystrokes too | n/a: **guest search asks for login** ("Log in to continue shopping") |
+| type keyword | ok; results load as you type | guest: **search fails** ("Oops! Something went wrong", every keyword, both layouts, real keystrokes too). Logged in: ok; suggestions, then `click "Show all results for"` | guest: **search asks for login**. Logged in: the deep link opens results directly |
 | click suggestion | error when the typed text equals the suggestion (field + suggestion both match); results were already loaded by typing, or click a longer suggestion | | |
-| scroll results | ok on the results GridView, 8 screens in a row | | |
+| scroll results | ok on the results GridView, 8 screens in a row | ok: ACTION_SCROLL_FORWARD on the results ScrollView, 4 screens | **fails**: no node is scrollable, and the reader's swipe gesture completes but the list does not move (layout-independent); an adb `input swipe` over the same spot scrolls. One read gives about 6 products, short of the PRD's top 10 |
 | open product card | ok (`click "<name> is available"`) | | |
 | location: open picker, type PIN, pick suggestion, confirm, header updated | Zepto: ok as guest; Zepto rejects ACTION_CLICK on most buttons, the reader's tap fallback works. Instamart: ok as guest; its Compose buttons and rows are not marked clickable, the reader taps the matched node. Blinkit: ok **in phone layout only**. Tablet layout: picker sheet is empty (Blinkit stacks two copies of the sheet; the visible one draws nothing). Clicking the search field reports inconclusive (focus removes no text); `type` then works. | | |
 
 Instamart hides parts of its UI from the reader: the login and notification onboarding screens (`LoginActivityV2`), the home screen's header (address, search bar, banners, categories) and the search screen show only empty layout nodes, while `uiautomator` (a declared accessibility tool) sees them in full. Clearing the node cache does not change it. This fits Android 14+'s `accessibilityDataSensitive`, which hides marked views from services that are not accessibility tools. Product cards, the location search and the location confirm screen are visible. The reader is not declared an accessibility tool, deliberately: that would misrepresent it to get past a protection the app chose.
 
+Logins: Zepto and Instamart block search for guests, so both were logged in with OTP (per the 4 Dec rule "log in only if a platform blocks or limits guests"). A logged-in Instamart lists the account's saved addresses in its location picker; those stay in git-ignored dumps only.
+
 Guest mode (Blinkit): location set per session works; the chosen location is not kept after a cold start (the app asks again), so a run sets it at each PIN.
+
+More reader fixes from the Instamart run: `scroll` swipes the whole window when no node is scrollable (22c503b); the reader reads the top target-app window instead of the "active" window, which was null (no focused window) or a stale stacked copy of Instamart's search screen, and HyperOS draws System UI overlays as app windows (e421ae8 and later); a fresh command thread per connection, because re-enabling the service reconnects the same instance (e421ae8); swipe gestures are now slower multi-point strokes with completion logging.
 
 ## Survival (3 h)
 
