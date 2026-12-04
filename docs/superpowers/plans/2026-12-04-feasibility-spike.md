@@ -301,7 +301,7 @@ class ShelfService : AccessibilityService() {
 
     private val heartbeat = object : Runnable {
         override fun run() {
-            val pkg = rootInActiveWindow?.packageName?.toString()
+            val pkg = activeRoot()?.packageName?.toString()
             val count = if (pkg in targets) nodes().size else 0
             File(files, "heartbeat.log").appendText("${System.currentTimeMillis() / 1000} $instanceId $count $pkg\n")
             main.postDelayed(this, 60_000)
@@ -329,7 +329,7 @@ class ShelfService : AccessibilityService() {
             for (i in 0 until n.childCount) walk(n.getChild(i))
         }
         clearCache() // read the live screen, not a cached copy
-        walk(rootInActiveWindow)
+        walk(activeRoot())
         return out
     }
 }
@@ -548,6 +548,7 @@ import android.os.Looper
 import android.util.Base64
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -555,7 +556,7 @@ import java.util.UUID
 
 class ShelfService : AccessibilityService() {
     private val main = Handler(Looper.getMainLooper())
-    private val cmdThread = HandlerThread("shelf-cmd")
+    private var cmdThread: HandlerThread? = null
     private var instanceId = ""
     private val files get() = getExternalFilesDir(null)!!
     // serviceInfo is null until the service is connected (and briefly around reinstalls); treat that as no targets.
@@ -563,7 +564,7 @@ class ShelfService : AccessibilityService() {
 
     private val heartbeat = object : Runnable {
         override fun run() {
-            val pkg = rootInActiveWindow?.packageName?.toString()
+            val pkg = activeRoot()?.packageName?.toString()
             val count = if (pkg in targets) nodes().size else 0
             File(files, "heartbeat.log").appendText("${System.currentTimeMillis() / 1000} $instanceId $count $pkg\n")
             main.postDelayed(this, 60_000)
@@ -583,9 +584,11 @@ class ShelfService : AccessibilityService() {
 
     override fun onServiceConnected() {
         instanceId = UUID.randomUUID().toString()
-        cmdThread.start()
+        // A fresh thread per connection: the same instance can be unbound and connected again.
+        val thread = HandlerThread("shelf-cmd").apply { start() }
+        cmdThread = thread
         // Only senders holding DUMP (the adb shell) can reach this receiver.
-        registerReceiver(receiver, IntentFilter(ACTION), Manifest.permission.DUMP, Handler(cmdThread.looper), RECEIVER_EXPORTED)
+        registerReceiver(receiver, IntentFilter(ACTION), Manifest.permission.DUMP, Handler(thread.looper), RECEIVER_EXPORTED)
         main.post(heartbeat)
     }
 
@@ -603,7 +606,7 @@ class ShelfService : AccessibilityService() {
     private fun stop() {
         main.removeCallbacks(heartbeat)
         runCatching { unregisterReceiver(receiver) }
-        cmdThread.quitSafely()
+        cmdThread?.quitSafely()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
@@ -626,7 +629,7 @@ class ShelfService : AccessibilityService() {
     }
 
     private fun execute(op: String, arg: String, dir: File, res: JSONObject): Pair<String, String> {
-        val pkg = rootInActiveWindow?.packageName?.toString()
+        val pkg = activeRoot()?.packageName?.toString()
         res.put("package", pkg ?: "")
         if (pkg !in targets) return "error" to "foreground $pkg not allowed"
         val all = nodes()
@@ -690,7 +693,7 @@ class ShelfService : AccessibilityService() {
         res.put("method", method)
         // The active window is briefly null while a screen changes; wait for it to settle.
         var nowPkg: String? = null
-        waitFor { nowPkg = rootInActiveWindow?.packageName?.toString(); nowPkg != null }
+        waitFor { nowPkg = activeRoot()?.packageName?.toString(); nowPkg != null }
         return outcome(acted, alreadyHeld, held, pkg, nowPkg)
     }
 
@@ -721,6 +724,11 @@ class ShelfService : AccessibilityService() {
             .addStroke(GestureDescription.StrokeDescription(path, 0, 400)).build(), null, null)
     }
 
+    // With no focused window (seen on Instamart's search screen) there is no "active" window;
+    // fall back to the top application window.
+    private fun activeRoot(): AccessibilityNodeInfo? = rootInActiveWindow
+        ?: windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.maxByOrNull { it.layer }?.root
+
     private fun nodes(): List<AccessibilityNodeInfo> {
         val out = mutableListOf<AccessibilityNodeInfo>()
         fun walk(n: AccessibilityNodeInfo?) {
@@ -729,13 +737,13 @@ class ShelfService : AccessibilityService() {
             for (i in 0 until n.childCount) walk(n.getChild(i))
         }
         clearCache() // read the live screen, not a cached copy
-        walk(rootInActiveWindow)
+        walk(activeRoot())
         return out
     }
 
     private fun visibleTexts(): Set<String> =
         nodes().filter { it.isVisibleToUser }.map(::label).filter { it.isNotEmpty() }.toSet() +
-            "pkg:${rootInActiveWindow?.packageName}"
+            "pkg:${activeRoot()?.packageName}"
 
     private fun label(n: AccessibilityNodeInfo): String =
         if (n.isPassword) "" else listOfNotNull(n.text, n.contentDescription).joinToString(" ")
