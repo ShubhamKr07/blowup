@@ -632,7 +632,8 @@ class ShelfService : AccessibilityService() {
                 val hits = all.filter { label(it).contains(arg, ignoreCase = true) }
                 val exact = hits.filter { label(it).equals(arg, ignoreCase = true) }
                 val picked = exact.ifEmpty { hits }
-                    .mapNotNull { hit -> clickableAncestor(hit)?.let { hit to it } }
+                    // Compose UIs (Instamart) often mark no node clickable; then target the hit itself, tapped by gesture.
+                    .map { hit -> hit to (clickableAncestor(hit) ?: hit) }
                     // Same on-screen rectangle = same tap target (apps sometimes stack identical copies of a screen).
                     .distinctBy { Rect().also(it.second::getBoundsInScreen) }
                 picked.singleOrNull()?.second
