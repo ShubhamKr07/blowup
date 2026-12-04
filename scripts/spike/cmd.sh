@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: scripts/spike/cmd.sh <dump|type|click|scroll> [arg]
+# Usage: scripts/spike/cmd.sh <dump|type|click|scroll|act> [arg]
 # Sends one command to ShelfService and waits for its result. Exit 0 only when status is ok.
 set -euo pipefail
 

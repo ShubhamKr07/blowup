@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+> **Superseded in places by the findings** (`docs/spike/2026-12-04-feasibility-findings.md`, 5 Dec): Blinkit runs as a guest, Zepto and Instamart logged in; Instamart is out of v1; `settings put secure` does enable the service without Security settings; commands run on a background `HandlerThread`, not the main thread; the reader gained the `act` op, `scroll gesture`, and `method`/`actions` fields in results. The code blocks match the committed code; where prose here disagrees, the findings win.
+
 **Goal:** Prove on the Redmi Pad 2 that an Accessibility Service can read product name, selling price, MRP, stock state, rating and the "Ad" tag in Blinkit, Zepto and Instamart, drive each app (type, click, scroll, change location), and survive 3 hours on HyperOS.
 
 **Architecture:** A zero-dependency Kotlin Android app (`android/`) with one Accessibility Service and one status screen. The Mac sends commands over `adb shell am broadcast`. The service runs them one at a time on a background thread, checks a postcondition for each, and writes results under a per-request folder that the Mac pulls. A heartbeat line every 60 s, plus a Mac-side checker bounded by start and end times, proves survival.
@@ -806,7 +808,7 @@ Expected: `BUILD SUCCESSFUL`, then `Success`. In Accessibility settings the serv
 
 ```bash
 #!/usr/bin/env bash
-# Usage: scripts/spike/cmd.sh <dump|type|click|scroll> [arg]
+# Usage: scripts/spike/cmd.sh <dump|type|click|scroll|act> [arg]
 # Sends one command to ShelfService and waits for its result. Exit 0 only when status is ok.
 set -euo pipefail
 

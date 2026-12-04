@@ -4,6 +4,8 @@
 **PRD:** [Quick-Commerce Shelf Audit App](https://claude.ai/artifact/5xhmAEymLCBQkBwyUBG7BY), "Milestones and pilot plan", item 1
 **Sub-project:** Step 2 (tablet app). Step 1 enrichment and the sheet changes get their own specs.
 
+> **Superseded in places by the findings** (`docs/spike/2026-12-04-feasibility-findings.md`, 5 Dec): Blinkit runs as a guest, Zepto and Instamart logged in; Instamart is out of v1; `settings put secure` does enable the service without Security settings; commands run on a background `HandlerThread`, not the main thread; the reader gained the `act` op, `scroll gesture`, and `method`/`actions` fields in results. The code blocks match the committed code; where prose here disagrees, the findings win.
+
 ## Goal
 
 Prove, on the Redmi Pad 2, that an Accessibility Service can:
