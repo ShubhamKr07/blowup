@@ -63,8 +63,8 @@ More reader fixes from the Instamart run: `scroll` swipes the whole window when 
 
 | App | Read pass | Drive pass | Decision |
 | --- | --- | --- | --- |
-| Blinkit | yes (star value not exposed; optional) | yes, in phone layout | |
-| Zepto | | | |
+| Blinkit | yes (star value not exposed; optional). OOS: some OOS products are left out of search | yes, in phone layout (guest; location re-set after each cold start) | go, subject to survival |
+| Zepto | yes, all fields incl. star value; OOS in a separate block after the grid | yes (logged in; tap fallback for clicks) | go, subject to survival |
 | Instamart | partial: first grid column never in the tree | partial: search by deep link; paging stalls | **dropped from v1** (5 Dec, user decision) |
 
 ## Reader fixes found during the run
@@ -84,4 +84,5 @@ More reader fixes from the Instamart run: `scroll` swipes the whole window when 
 - Accounts: "One separate account per platform" becomes "guest mode" (no account to block); F2's login checks and F3's saved named addresses drop out; F3 sets the location through the app's picker at every PIN.
 - F2: device is a Redmi Pad 2 on HyperOS 3 / Android 16 without a SIM; setup is File Manager install, Allow restricted settings, Accessibility on; the tablet runs in phone layout during a run.
 - Open questions: remove the Galaxy A71 line.
+- Stock state: a product missing from search is reported as "not found in search", never as OOS (Blinkit hides some OOS products). Zepto's OOS products sit in a block after the ranked grid and have no rank.
 - Scope: v1 audits Blinkit and Zepto only. Instamart moves to open questions: its app hides the first grid column and search header from non-tool accessibility services and ignores accessibility swipes. Routes looked at and rejected: declaring the reader an accessibility tool (misrepresentation; Play Protect blocks non-tools that do it); Swiggy's official Instamart MCP (`search_products` has price, MRP, stock, rating and an `isPromoted` flag, but it is invite-only, "Third-party app development is not permitted at this time", lists "scraping … bulk catalogue export" as grounds for revoking access, takes no PIN and promises no app rank order); third-party web scrapers (no-website rule, terms risk); screenshot + OCR (possible, but paging still stalls). Revisit if Swiggy opens MCP access for this use.
