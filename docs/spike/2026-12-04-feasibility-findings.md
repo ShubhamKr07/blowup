@@ -57,14 +57,15 @@ More reader fixes from the Instamart run: `scroll` swipes the whole window when 
 | Item | Value |
 | --- | --- |
 | Settings on | Stay awake, charging, Autostart, No restrictions, locked in recents |
-| survival.sh check output | |
+| Run | 5 Dec, 00:06–03:08 tablet time; Zepto search results in the foreground; tablet on USB power (battery 29% → 40%+) |
+| survival.sh check output | `178 lines, 0 gaps>120s, 1 instances, 0 stale: PASS` (largest gap 62 s; 420 nodes read each minute) |
 
 ## Decision per app
 
 | App | Read pass | Drive pass | Decision |
 | --- | --- | --- | --- |
-| Blinkit | yes (star value not exposed; optional). OOS: some OOS products are left out of search | yes, in phone layout (guest; location re-set after each cold start) | go, subject to survival |
-| Zepto | yes, all fields incl. star value; OOS in a separate block after the grid | yes (logged in; tap fallback for clicks) | go, subject to survival |
+| Blinkit | yes (star value not exposed; optional). OOS: some OOS products are left out of search | yes, in phone layout (guest; location re-set after each cold start) | go (survival passed) |
+| Zepto | yes, all fields incl. star value; OOS in a separate block after the grid | yes (logged in; tap fallback for clicks) | go (survival passed) |
 | Instamart | partial: first grid column never in the tree | partial: search by deep link; paging stalls | **dropped from v1** (5 Dec, user decision) |
 
 ## Reader fixes found during the run
