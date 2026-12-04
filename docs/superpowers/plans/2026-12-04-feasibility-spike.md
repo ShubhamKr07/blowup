@@ -1,0 +1,995 @@
+# Feasibility Spike (Milestone 1) Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Prove on the Redmi Pad 2 that an Accessibility Service can read product name, selling price, MRP, stock state, rating and the "Ad" tag in Blinkit, Zepto and Instamart, drive each app (type, click, scroll, change location), and survive 3 hours on HyperOS.
+
+**Architecture:** A zero-dependency Kotlin Android app (`android/`) with one Accessibility Service and one status screen. The Mac sends commands over `adb shell am broadcast`. The service runs them one at a time on a background thread, checks a postcondition for each, and writes results under a per-request folder that the Mac pulls. A heartbeat line every 60 s, plus a Mac-side checker bounded by start and end times, proves survival.
+
+**Tech Stack:** Kotlin 2.2.10, Android Gradle Plugin 8.11.0, Gradle 8.14.3 (all already in `~/.gradle`), compileSdk/targetSdk 36, minSdk 33, Android SDK framework only (`org.json`, `android.accessibilityservice`), bash + awk on the Mac, adb.
+
+**Spec:** `docs/superpowers/specs/2026-12-04-feasibility-spike-design.md`
+
+## Global Constraints
+
+- Device: Redmi Pad 2 (HyperOS). Data source is the native apps, never the websites.
+- App: plain Kotlin, package and applicationId `com.shubhamkr.blowup`, minSdk 33. No Expo, no EAS, no AndroidX, no third-party libraries.
+- Build locally: `cd android && ./gradlew assembleDebug`; install with `adb install -r app/build/outputs/apk/debug/app-debug.apk`.
+- Java: `export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"` before any Gradle command.
+- The app has no INTERNET permission. Nothing leaves the tablet except over adb.
+- The service acts only when the active window's package is one of the three target packages in `shelf_service.xml`. It refuses everything else.
+- Password nodes are never dumped or matched: text becomes `"<redacted>"`.
+- Commands are accepted only from senders holding `android.permission.DUMP` (the adb shell).
+- One audit account per platform on the second phone number; never the account used for real orders.
+- The repo is public. `spike/dumps/` is git-ignored. The findings doc must not contain PIN codes, addresses, account names, phone numbers, emails or order details.
+- Never try to get past a login wall, CAPTCHA or block screen. Stop and record it.
+- Device file root: `/sdcard/Android/data/com.shubhamkr.blowup/files` (written `$DEV` below).
+
+## File Structure
+
+| Path | Responsibility |
+| --- | --- |
+| `.gitignore` | Ignore `spike/dumps/` and Android build output |
+| `android/settings.gradle.kts`, `android/build.gradle.kts`, `android/app/build.gradle.kts` | Gradle build, versions pinned |
+| `android/gradlew`, `android/gradlew.bat`, `android/gradle/wrapper/*` | Gradle wrapper (generated) |
+| `android/app/src/main/AndroidManifest.xml` | Activity, service, no permissions |
+| `android/app/src/main/res/xml/shelf_service.xml` | Service config, including the three target packages (single source of truth) |
+| `android/app/src/main/java/com/shubhamkr/blowup/MainActivity.kt` | Status screen: service on or off, last heartbeat, settings button |
+| `android/app/src/main/java/com/shubhamkr/blowup/ShelfService.kt` | Heartbeat, command receiver, dump/type/click/scroll with postconditions |
+| `scripts/spike/cmd.sh` | Mac: lock, fresh request ID, broadcast, wait for result, pull dump and screenshot |
+| `scripts/spike/survival.sh` | Mac: `start` / `check` / `verdict` for the 3-hour run |
+| `scripts/spike/test_survival.sh` | Tests `survival.sh verdict` on generated logs |
+| `docs/spike/2026-12-04-feasibility-findings.md` | Findings (date in the name = the day the spike runs) |
+
+---
+
+### Task 1: Tablet setup (manual, with the user)
+
+**Files:** none. Output: the values recorded in Step 5, used in Task 2 and in the findings doc.
+
+**Interfaces:**
+- Produces: the three target package names, the HyperOS and Android versions.
+
+- [ ] **Step 1: Turn on USB debugging**
+
+On the Redmi Pad 2: Settings › About device › tap "OS version" 7 times. Then Settings › Additional settings › Developer options: turn on USB debugging (and "USB debugging (Security settings)" if HyperOS offers it, which `adb` needs to inject gestures and settings). Connect over USB and accept the RSA prompt.
+
+Run: `adb devices`
+Expected: one line ending in `device` (not `unauthorized`).
+
+- [ ] **Step 2: Install the three apps and log in**
+
+From the Play Store: Blinkit, Zepto, and Instamart (see decision D2 on the review page: the Swiggy app's Instamart tab, or the standalone Instamart app). Log in to each with the second phone number. Set a Delhi NCR delivery address in each.
+
+- [ ] **Step 3: Record package names**
+
+Run: `adb shell pm list packages | grep -iE 'grofers|blinkit|zepto|swiggy|instamart'`
+Expected: lines like `package:com.grofers.customerapp`, `package:com.zeptoconsumerapp`, `package:in.swiggy.android`. Write down the exact three names.
+
+- [ ] **Step 4: Record versions**
+
+Run: `adb shell getprop ro.build.version.release; adb shell getprop ro.mi.os.version.name; adb shell getprop ro.product.model`
+Expected: Android version (e.g. `15`), HyperOS version, model `2505DRP06I` or similar. Write them down.
+
+- [ ] **Step 5: Set the supported run configuration**
+
+On the tablet: Developer options › Stay awake on. These two are set after Task 2 installs the app: Autostart on for "Shelf Audit", and Battery › No restrictions for it.
+
+---
+
+### Task 2: App scaffold, status screen and heartbeat
+
+**Files:**
+- Modify: `.gitignore`
+- Create: `android/settings.gradle.kts`, `android/build.gradle.kts`, `android/app/build.gradle.kts`
+- Create: `android/app/src/main/AndroidManifest.xml`
+- Create: `android/app/src/main/res/xml/shelf_service.xml`
+- Create: `android/app/src/main/java/com/shubhamkr/blowup/MainActivity.kt`
+- Create: `android/app/src/main/java/com/shubhamkr/blowup/ShelfService.kt`
+- Generated: `android/gradlew`, `android/gradlew.bat`, `android/gradle/wrapper/gradle-wrapper.jar`, `android/gradle/wrapper/gradle-wrapper.properties`
+
+**Interfaces:**
+- Consumes: Task 1's package names.
+- Produces: `ShelfService` (class `com.shubhamkr.blowup.ShelfService`) writing `$DEV/heartbeat.log` lines `<epochSec> <instanceId> <nodeCount> <package>` every 60 s; `MainActivity`. Task 3 replaces `ShelfService.kt` wholesale.
+
+- [ ] **Step 1: Ignore dumps and build output**
+
+Append to `.gitignore`:
+
+```gitignore
+spike/dumps/
+android/.gradle/
+android/**/build/
+android/local.properties
+android/.idea/
+android/.kotlin/
+```
+
+- [ ] **Step 2: Gradle build files**
+
+`android/settings.gradle.kts`:
+
+```kotlin
+pluginManagement {
+    repositories { google(); mavenCentral(); gradlePluginPortal() }
+}
+dependencyResolutionManagement {
+    repositories { google(); mavenCentral() }
+}
+rootProject.name = "blowup"
+include(":app")
+```
+
+`android/build.gradle.kts`:
+
+```kotlin
+plugins {
+    id("com.android.application") version "8.11.0" apply false
+    id("org.jetbrains.kotlin.android") version "2.2.10" apply false
+}
+```
+
+`android/app/build.gradle.kts`:
+
+```kotlin
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "com.shubhamkr.blowup"
+    compileSdk = 36
+    defaultConfig {
+        applicationId = "com.shubhamkr.blowup"
+        minSdk = 33
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1"
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+kotlin {
+    compilerOptions { jvmTarget = JvmTarget.JVM_17 }
+}
+```
+
+- [ ] **Step 3: Manifest and service config**
+
+`android/app/src/main/AndroidManifest.xml`:
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:label="Shelf Audit" android:allowBackup="false">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <service
+            android:name=".ShelfService"
+            android:exported="true"
+            android:label="Shelf Audit reader"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/shelf_service" />
+        </service>
+    </application>
+</manifest>
+```
+
+`android/app/src/main/res/xml/shelf_service.xml` (replace the `packageNames` value with Task 1 Step 3's three names if they differ; comma-separated, no spaces):
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagReportViewIds|flagIncludeNotImportantViews|flagRetrieveInteractiveWindows"
+    android:canRetrieveWindowContent="true"
+    android:canPerformGestures="true"
+    android:notificationTimeout="100"
+    android:packageNames="com.grofers.customerapp,com.zeptoconsumerapp,in.swiggy.android" />
+```
+
+- [ ] **Step 4: Status screen**
+
+`android/app/src/main/java/com/shubhamkr/blowup/MainActivity.kt`:
+
+```kotlin
+package com.shubhamkr.blowup
+
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.Activity
+import android.content.Intent
+import android.os.Bundle
+import android.provider.Settings
+import android.view.accessibility.AccessibilityManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.io.File
+
+class MainActivity : Activity() {
+    private lateinit var status: TextView
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        status = TextView(this).apply { textSize = 18f; setPadding(48, 48, 48, 48) }
+        val open = Button(this).apply {
+            text = "Open Accessibility settings"
+            setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        }
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            fitsSystemWindows = true
+            addView(status)
+            addView(open)
+        })
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val on = getSystemService(AccessibilityManager::class.java)
+            .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+            .any { it.resolveInfo.serviceInfo.packageName == packageName }
+        val last = File(getExternalFilesDir(null), "heartbeat.log")
+            .takeIf { it.exists() }?.readLines()?.lastOrNull() ?: "none"
+        status.text = "Service: ${if (on) "ON" else "OFF"}\nLast heartbeat: $last"
+    }
+}
+```
+
+- [ ] **Step 5: Service with heartbeat only**
+
+`android/app/src/main/java/com/shubhamkr/blowup/ShelfService.kt`:
+
+```kotlin
+package com.shubhamkr.blowup
+
+import android.accessibilityservice.AccessibilityService
+import android.os.Handler
+import android.os.Looper
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import java.io.File
+import java.util.UUID
+
+class ShelfService : AccessibilityService() {
+    private val main = Handler(Looper.getMainLooper())
+    private var instanceId = ""
+    private val files get() = getExternalFilesDir(null)!!
+    private val targets get() = serviceInfo.packageNames?.toSet().orEmpty()
+
+    private val heartbeat = object : Runnable {
+        override fun run() {
+            val pkg = rootInActiveWindow?.packageName?.toString()
+            val count = if (pkg in targets) nodes().size else 0
+            File(files, "heartbeat.log").appendText("${System.currentTimeMillis() / 1000} $instanceId $count $pkg\n")
+            main.postDelayed(this, 60_000)
+        }
+    }
+
+    override fun onServiceConnected() {
+        instanceId = UUID.randomUUID().toString()
+        main.post(heartbeat)
+    }
+
+    override fun onDestroy() {
+        main.removeCallbacks(heartbeat)
+        super.onDestroy()
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onInterrupt() {}
+
+    private fun nodes(): List<AccessibilityNodeInfo> {
+        val out = mutableListOf<AccessibilityNodeInfo>()
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null) return
+            out += n
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        walk(rootInActiveWindow)
+        return out
+    }
+}
+```
+
+- [ ] **Step 6: Generate the Gradle wrapper**
+
+```bash
+export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+cd android && ~/.gradle/wrapper/dists/gradle-8.14.3-bin/*/gradle-8.14.3/bin/gradle wrapper --gradle-version 8.14.3
+```
+
+Expected: `BUILD SUCCESSFUL`; `android/gradlew` and `android/gradle/wrapper/gradle-wrapper.properties` exist.
+
+- [ ] **Step 7: Build**
+
+Run: `cd android && ./gradlew assembleDebug`
+Expected: `BUILD SUCCESSFUL`; `android/app/build/outputs/apk/debug/app-debug.apk` exists.
+
+- [ ] **Step 8: Install and enable on the tablet**
+
+Run: `adb install -r android/app/build/outputs/apk/debug/app-debug.apk`
+Expected: `Success`.
+
+On the tablet: open Shelf Audit (status shows `Service: OFF`), tap "Open Accessibility settings", find "Shelf Audit reader" (HyperOS may list it under "Downloaded apps"), turn it on. **Record** whether HyperOS asked for "Allow restricted settings" first. If the toggle is greyed out and can't be enabled from the UI, enable it from the Mac and record that too:
+
+```bash
+adb shell settings put secure enabled_accessibility_services com.shubhamkr.blowup/.ShelfService
+adb shell settings put secure accessibility_enabled 1
+```
+
+(This replaces any other enabled accessibility services. Acceptable on a tablet used only for audits.)
+
+Then set Autostart on and Battery › No restrictions for Shelf Audit, and lock it in recents (Task 1 Step 5).
+
+- [ ] **Step 9: Verify the heartbeat**
+
+Reopen Shelf Audit. Expected: `Service: ON` and a `Last heartbeat` line. Wait 2 minutes, then run:
+
+`adb shell cat /sdcard/Android/data/com.shubhamkr.blowup/files/heartbeat.log`
+Expected: at least 2 lines; first field increases by about 60 each line; second field the same UUID on each line; last field the foreground package; third field `0` unless a target app is in front.
+
+- [ ] **Step 10: Commit**
+
+```bash
+git add .gitignore android/
+git status --short   # must show no build/, .gradle/ or local.properties
+git commit -m "Add spike app: status screen and heartbeat service"
+```
+
+---
+
+### Task 3: Commands with postconditions, and cmd.sh
+
+**Files:**
+- Modify (replace whole file): `android/app/src/main/java/com/shubhamkr/blowup/ShelfService.kt`
+- Create: `scripts/spike/cmd.sh`
+
+**Interfaces:**
+- Consumes: Task 2's app, manifest and `shelf_service.xml`.
+- Produces: broadcast action `com.shubhamkr.blowup.CMD` with string extras `op` (`dump|type|click|scroll`), `arg`, `id`. Per request: `$DEV/req/<id>/result.json` = `{"requestId","op","arg","package","status":"ok|error|inconclusive","reason","node":{text,desc,viewId,class,clickable,enabled,scrollable,editable,bounds}}`; for `dump` also `$DEV/req/<id>/dump.json` = `{"requestId","package","nodes":[node,...]}`; a reused ID writes `$DEV/req/<id>/duplicate.json` with `status:"error", reason:"duplicate id"` and leaves the rest alone. `scripts/spike/cmd.sh <op> [arg]` exits 0 only on `ok`, saving `spike/dumps/<id>.result.json`, `spike/dumps/<id>.png`, and for `dump` `spike/dumps/<id>.json`; it prints the request ID on its first line.
+
+- [ ] **Step 1: Replace ShelfService.kt**
+
+```kotlin
+package com.shubhamkr.blowup
+
+import android.Manifest
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Path
+import android.graphics.Rect
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+
+class ShelfService : AccessibilityService() {
+    private val main = Handler(Looper.getMainLooper())
+    private val cmdThread = HandlerThread("shelf-cmd")
+    private var instanceId = ""
+    private val files get() = getExternalFilesDir(null)!!
+    private val targets get() = serviceInfo.packageNames?.toSet().orEmpty()
+
+    private val heartbeat = object : Runnable {
+        override fun run() {
+            val pkg = rootInActiveWindow?.packageName?.toString()
+            val count = if (pkg in targets) nodes().size else 0
+            File(files, "heartbeat.log").appendText("${System.currentTimeMillis() / 1000} $instanceId $count $pkg\n")
+            main.postDelayed(this, 60_000)
+        }
+    }
+
+    // Runs on cmdThread, so commands are serial and may sleep while the main thread keeps the node cache fresh.
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val id = intent.getStringExtra("id") ?: return
+            handle(id, intent.getStringExtra("op").orEmpty(), intent.getStringExtra("arg").orEmpty())
+        }
+    }
+
+    override fun onServiceConnected() {
+        instanceId = UUID.randomUUID().toString()
+        cmdThread.start()
+        // Only senders holding DUMP (the adb shell) can reach this receiver.
+        registerReceiver(receiver, IntentFilter(ACTION), Manifest.permission.DUMP, Handler(cmdThread.looper), RECEIVER_EXPORTED)
+        main.post(heartbeat)
+    }
+
+    override fun onDestroy() {
+        main.removeCallbacks(heartbeat)
+        runCatching { unregisterReceiver(receiver) }
+        cmdThread.quitSafely()
+        super.onDestroy()
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onInterrupt() {}
+
+    private fun handle(id: String, op: String, arg: String) {
+        val dir = File(files, "req/$id")
+        val res = JSONObject().put("requestId", id).put("op", op).put("arg", arg)
+        if (dir.exists()) {
+            save(File(dir, "duplicate.json"), res.put("status", "error").put("reason", "duplicate id"))
+            return
+        }
+        dir.mkdirs()
+        val (status, reason) = try {
+            execute(op, arg, dir, res)
+        } catch (e: Exception) {
+            "error" to "exception: $e"
+        }
+        save(File(dir, "result.json"), res.put("status", status).put("reason", reason))
+    }
+
+    private fun execute(op: String, arg: String, dir: File, res: JSONObject): Pair<String, String> {
+        val pkg = rootInActiveWindow?.packageName?.toString()
+        res.put("package", pkg ?: "")
+        if (pkg !in targets) return "error" to "foreground $pkg not allowed"
+        val all = nodes()
+        val target: AccessibilityNodeInfo = when (op) {
+            "dump" -> {
+                save(File(dir, "dump.json"), JSONObject()
+                    .put("requestId", res.getString("requestId"))
+                    .put("package", pkg)
+                    .put("nodes", JSONArray(all.map(::describe))))
+                return "ok" to ""
+            }
+            "type" -> all.firstOrNull { it.isFocused && it.isEditable }
+                ?: all.filter { it.isEditable }.singleOrNull()
+                ?: return "error" to "no focused editable node and ${all.count { it.isEditable }} editable nodes"
+            "click" -> {
+                val hits = all.filter { label(it).contains(arg, ignoreCase = true) }
+                val exact = hits.filter { label(it).equals(arg, ignoreCase = true) }
+                val picked = exact.ifEmpty { hits }
+                    .mapNotNull { hit -> clickableAncestor(hit)?.let { hit to it } }
+                    .distinctBy { it.second }
+                picked.singleOrNull()?.second
+                    ?: return "error" to "${picked.size} matches: " + picked.joinToString(" | ") { label(it.first) }
+            }
+            "scroll" -> all.filter { it.isScrollable }.maxByOrNull(::area)
+                ?: return "error" to "no scrollable node"
+            else -> return "error" to "unknown op $op"
+        }
+        res.put("node", describe(target))
+        val before = visibleTexts()
+        val acted = when (op) {
+            "type" -> target.performAction(
+                AccessibilityNodeInfo.ACTION_SET_TEXT,
+                Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, arg) })
+            "click" -> target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            else -> target.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+        }
+        var held = waitFor {
+            if (op == "type") target.refresh() && target.text?.toString() == arg else visibleTexts() != before
+        }
+        if (!held && op == "scroll") {
+            swipe(target)
+            held = waitFor { visibleTexts() != before }
+        }
+        val now = rootInActiveWindow?.packageName?.toString()
+        return when {
+            now != pkg -> "inconclusive" to "foreground changed to $now"
+            !held -> "inconclusive" to "action returned $acted but postcondition failed"
+            else -> "ok" to ""
+        }
+    }
+
+    private fun waitFor(check: () -> Boolean): Boolean {
+        repeat(8) {
+            Thread.sleep(250)
+            if (check()) return true
+        }
+        return false
+    }
+
+    private fun swipe(n: AccessibilityNodeInfo) {
+        val r = Rect().also(n::getBoundsInScreen)
+        val path = Path().apply {
+            moveTo(r.exactCenterX(), r.top + r.height() * 0.8f)
+            lineTo(r.exactCenterX(), r.top + r.height() * 0.2f)
+        }
+        dispatchGesture(GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 400)).build(), null, null)
+    }
+
+    private fun nodes(): List<AccessibilityNodeInfo> {
+        val out = mutableListOf<AccessibilityNodeInfo>()
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null) return
+            out += n
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        walk(rootInActiveWindow)
+        return out
+    }
+
+    private fun visibleTexts(): Set<String> =
+        nodes().filter { it.isVisibleToUser }.map(::label).filter { it.isNotEmpty() }.toSet() +
+            "pkg:${rootInActiveWindow?.packageName}"
+
+    private fun label(n: AccessibilityNodeInfo): String =
+        if (n.isPassword) "" else listOfNotNull(n.text, n.contentDescription).joinToString(" ")
+
+    private tailrec fun clickableAncestor(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? =
+        if (n == null || n.isClickable) n else clickableAncestor(n.parent)
+
+    private fun area(n: AccessibilityNodeInfo): Int =
+        Rect().also(n::getBoundsInScreen).let { it.width() * it.height() }
+
+    private fun describe(n: AccessibilityNodeInfo): JSONObject = JSONObject()
+        .put("text", if (n.isPassword) "<redacted>" else n.text?.toString().orEmpty())
+        .put("desc", n.contentDescription?.toString().orEmpty())
+        .put("viewId", n.viewIdResourceName.orEmpty())
+        .put("class", n.className?.toString().orEmpty())
+        .put("clickable", n.isClickable)
+        .put("enabled", n.isEnabled)
+        .put("scrollable", n.isScrollable)
+        .put("editable", n.isEditable)
+        .put("bounds", Rect().also(n::getBoundsInScreen).flattenToString())
+
+    // Write then rename, so the Mac never reads a half-written file.
+    private fun save(f: File, json: JSONObject) {
+        val tmp = File(f.parentFile, f.name + ".tmp")
+        tmp.writeText(json.toString())
+        tmp.renameTo(f)
+    }
+
+    companion object {
+        const val ACTION = "com.shubhamkr.blowup.CMD"
+    }
+}
+```
+
+- [ ] **Step 2: Build and install**
+
+Run: `cd android && ./gradlew assembleDebug && adb install -r app/build/outputs/apk/debug/app-debug.apk`
+Expected: `BUILD SUCCESSFUL`, then `Success`. In Accessibility settings the service is still on (turn it on again if the reinstall turned it off).
+
+- [ ] **Step 3: Write cmd.sh**
+
+`scripts/spike/cmd.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Usage: scripts/spike/cmd.sh <dump|type|click|scroll> [arg]
+# Sends one command to ShelfService and waits for its result. Exit 0 only when status is ok.
+set -euo pipefail
+
+op=${1:?usage: cmd.sh <dump|type|click|scroll> [arg]}
+arg=${2:-}
+out=spike/dumps
+dev=/sdcard/Android/data/com.shubhamkr.blowup/files/req
+
+mkdir -p "$out"
+mkdir "$out/.lock" 2>/dev/null || { echo "another command is running (remove $out/.lock if it is stale)"; exit 1; }
+trap 'rmdir "$out/.lock"' EXIT
+
+id=$(uuidgen | tr 'A-Z' 'a-z')
+echo "$id"
+adb shell am broadcast -a com.shubhamkr.blowup.CMD -p com.shubhamkr.blowup \
+  --es op "$op" --es arg "$(printf '%q' "$arg")" --es id "$id" >/dev/null
+
+res=""
+for _ in $(seq 40); do
+  res=$(adb shell cat "$dev/$id/result.json" 2>/dev/null) && break
+  res=""
+  sleep 0.25
+done
+[ -n "$res" ] || { echo "timeout: no result for $id"; exit 1; }
+
+echo "$res" | tee "$out/$id.result.json"
+if [ "$op" = dump ]; then adb pull "$dev/$id/dump.json" "$out/$id.json" >/dev/null; fi
+adb exec-out screencap -p > "$out/$id.png"
+
+case "$res" in
+  *'"status":"ok"'*) exit 0 ;;
+  *) exit 1 ;;
+esac
+```
+
+Run: `chmod +x scripts/spike/cmd.sh`
+
+- [ ] **Step 4: Verify dump on a target app**
+
+```bash
+adb shell monkey -p com.grofers.customerapp 1 >/dev/null; sleep 5
+scripts/spike/cmd.sh dump; echo "exit=$?"
+```
+
+Expected: a UUID line, a JSON line containing `"status":"ok"` and `"package":"com.grofers.customerapp"`, `exit=0`. `spike/dumps/<id>.json` exists and `grep -c '"bounds"' spike/dumps/<id>.json` prints a number above 10. `spike/dumps/<id>.png` opens as a screenshot.
+
+- [ ] **Step 5: Verify the foreground guard**
+
+```bash
+adb shell am start -n com.shubhamkr.blowup/.MainActivity >/dev/null; sleep 2
+scripts/spike/cmd.sh dump; echo "exit=$?"
+```
+
+Expected: `"status":"error"`, reason `foreground com.shubhamkr.blowup not allowed`, `exit=1`, no `<id>.json` pulled.
+
+- [ ] **Step 6: Verify duplicate-ID refusal and the lock**
+
+```bash
+adb shell monkey -p com.grofers.customerapp 1 >/dev/null; sleep 5
+DEV=/sdcard/Android/data/com.shubhamkr.blowup/files
+adb shell am broadcast -a com.shubhamkr.blowup.CMD -p com.shubhamkr.blowup --es op dump --es id dup-test >/dev/null; sleep 2
+adb shell am broadcast -a com.shubhamkr.blowup.CMD -p com.shubhamkr.blowup --es op dump --es id dup-test >/dev/null; sleep 2
+adb shell ls $DEV/req/dup-test; adb shell cat $DEV/req/dup-test/duplicate.json; echo
+adb shell rm -r $DEV/req/dup-test
+mkdir -p spike/dumps/.lock; scripts/spike/cmd.sh dump; echo "exit=$?"; rmdir spike/dumps/.lock
+```
+
+Expected: the folder lists `dump.json duplicate.json result.json`; `duplicate.json` has `"reason":"duplicate id"`; the locked run prints `another command is running…` and `exit=1`.
+
+- [ ] **Step 7: Verify type, click and scroll in Blinkit**
+
+With Blinkit open on its home screen:
+
+```bash
+scripts/spike/cmd.sh click "Search"; echo "exit=$?"
+scripts/spike/cmd.sh type "sunscreen"; echo "exit=$?"
+scripts/spike/cmd.sh dump
+```
+
+Expected: `click` returns `ok` with a `node` whose bounds sit on the search bar (if it reports `N matches`, rerun with the exact label it lists). `type` returns `ok` and its `node.editable` is `true`. The dump's screenshot shows "sunscreen" in the field.
+
+Then submit the search by clicking a suggestion from the dump (e.g. `scripts/spike/cmd.sh click "sunscreen spf 50"`; pick an exact suggestion text from the dump), and on the results page:
+
+```bash
+scripts/spike/cmd.sh scroll; echo "exit=$?"
+scripts/spike/cmd.sh click "Add"; echo "exit=$?"
+```
+
+Expected: `scroll` returns `ok` with the results list as its `node` (largest scrollable). `click "Add"` returns `error` with `N matches:` (N > 1), showing the ambiguity guard. Do not add anything to the cart.
+
+- [ ] **Step 8: Commit**
+
+```bash
+git add android/app/src/main/java/com/shubhamkr/blowup/ShelfService.kt scripts/spike/cmd.sh
+git commit -m "Add spike commands: dump, type, click, scroll with postconditions"
+```
+
+---
+
+### Task 4: Survival checker
+
+**Files:**
+- Create: `scripts/spike/survival.sh`
+- Create: `scripts/spike/test_survival.sh`
+
+**Interfaces:**
+- Consumes: `$DEV/heartbeat.log` (Task 2 format).
+- Produces: `scripts/spike/survival.sh start` (deletes the device log, writes tablet epoch to `spike/dumps/survival-t0`); `survival.sh check` (pulls to `spike/dumps/heartbeat-<T0>.log`, prints verdict, exit 0 = PASS); `survival.sh verdict <log> <t0> <now>` (pure check, exit 0 = PASS).
+
+- [ ] **Step 1: Write the failing test**
+
+`scripts/spike/test_survival.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Tests survival.sh verdict on generated heartbeat logs.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+tmp=$(mktemp -d)
+t0=1000
+now=$((t0 + 10900))
+fail=0
+
+expect() { # expect <PASS|FAIL> <name> <log>
+  if out=$("$here/survival.sh" verdict "$3" "$t0" "$now"); then got=PASS; else got=FAIL; fi
+  if [ "$got" = "$1" ]; then echo "ok   $2: $out"; else echo "FAIL $2: expected $1, got $out"; fail=1; fi
+}
+
+seq $((t0 + 30)) 60 $((t0 + 10890)) | awk '{print $1" A 10 com.grofers.customerapp"}' > "$tmp/clean"
+expect PASS clean "$tmp/clean"
+
+{ echo "500 A 10 com.grofers.customerapp"; cat "$tmp/clean"; } > "$tmp/stale"
+expect FAIL stale-line "$tmp/stale"
+
+head -100 "$tmp/clean" > "$tmp/died"
+expect FAIL died-early "$tmp/died"
+
+{ head -50 "$tmp/clean"; tail -n +51 "$tmp/clean" | sed 's/ A / B /'; } > "$tmp/restart"
+expect FAIL restarted "$tmp/restart"
+
+tail -n +3 "$tmp/clean" > "$tmp/latestart"
+expect FAIL late-first-beat "$tmp/latestart"
+
+: > "$tmp/empty"
+expect FAIL empty "$tmp/empty"
+
+if "$here/survival.sh" verdict "$tmp/clean" "$t0" $((t0 + 3600)) >/dev/null; then echo "FAIL short-run: expected FAIL"; fail=1; else echo "ok   short-run"; fi
+
+rm -r "$tmp"
+exit $fail
+```
+
+Run: `chmod +x scripts/spike/test_survival.sh && scripts/spike/test_survival.sh`
+Expected: FAIL (`survival.sh: No such file or directory` on every case).
+
+- [ ] **Step 2: Write survival.sh**
+
+`scripts/spike/survival.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Usage: scripts/spike/survival.sh start | check | verdict <log> <t0> <now>
+# start: empty the tablet's heartbeat log and record T0 (tablet clock).
+# check: after >= 3 h, pull the log and judge only this run. Exit 0 = PASS.
+set -euo pipefail
+
+dir=spike/dumps
+dev=/sdcard/Android/data/com.shubhamkr.blowup/files
+
+verdict() { # verdict <log> <t0> <now>
+  awk -v t0="$2" -v now="$3" '
+    BEGIN { p = t0 }
+    $1 < t0 { stale++ }
+    { if ($1 - p > 120) g++; p = $1; ids[$2] }
+    END {
+      if (now - p > 120) g++
+      n = 0; for (i in ids) n++
+      ok = (now - t0 >= 10800 && g == 0 && n == 1 && stale == 0)
+      print NR " lines, " g+0 " gaps>120s, " n " instances, " stale+0 " stale: " (ok ? "PASS" : "FAIL")
+      exit (ok ? 0 : 1)
+    }' "$1"
+}
+
+case "${1:-}" in
+  start)
+    mkdir -p "$dir"
+    adb shell rm -f "$dev/heartbeat.log"
+    adb shell date +%s | tr -d '\r' > "$dir/survival-t0"
+    echo "T0=$(cat "$dir/survival-t0"); run check after $(date -v+3H +%H:%M)"
+    ;;
+  check)
+    t0=$(cat "$dir/survival-t0")
+    now=$(adb shell date +%s | tr -d '\r')
+    log="$dir/heartbeat-$t0.log"
+    adb pull "$dev/heartbeat.log" "$log" >/dev/null || { echo "FAIL: no heartbeat.log on the tablet"; exit 1; }
+    verdict "$log" "$t0" "$now"
+    ;;
+  verdict)
+    verdict "$2" "$3" "$4"
+    ;;
+  *)
+    echo "usage: $0 start | check | verdict <log> <t0> <now>"
+    exit 2
+    ;;
+esac
+```
+
+Run: `chmod +x scripts/spike/survival.sh`
+
+- [ ] **Step 3: Run the tests**
+
+Run: `scripts/spike/test_survival.sh; echo "exit=$?"`
+Expected: seven `ok` lines (clean shows `PASS`, the rest `FAIL`), `exit=0`.
+
+- [ ] **Step 4: Smoke-test against the tablet**
+
+```bash
+scripts/spike/survival.sh start
+# wait 2-3 minutes
+scripts/spike/survival.sh check; echo "exit=$?"
+```
+
+Expected: `start` prints `T0=<epoch>`. `check` prints 2–3 lines, `0 gaps>120s, 1 instances, 0 stale: FAIL` (FAIL only because 3 h haven't passed), `exit=1`.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add scripts/spike/survival.sh scripts/spike/test_survival.sh
+git commit -m "Add spike survival checker with tests"
+```
+
+---
+
+### Task 5: Read and drive the three apps; findings part 1
+
+**Files:**
+- Create: `docs/spike/2026-12-04-feasibility-findings.md` (rename to the actual run date)
+
+**Interfaces:**
+- Consumes: `scripts/spike/cmd.sh` (Task 3), Task 1's recorded versions and packages.
+
+The user is at the tablet to open apps and pick product cards; Claude runs `cmd.sh` and reads dumps against their screenshots. On any login wall, CAPTCHA or block screen: stop that app, record it, move on.
+
+- [ ] **Step 1: Write the findings skeleton**
+
+`docs/spike/2026-12-04-feasibility-findings.md`:
+
+```markdown
+# Feasibility Spike Findings
+
+Spec: docs/superpowers/specs/2026-12-04-feasibility-spike-design.md
+
+## Device
+
+| Item | Value |
+| --- | --- |
+| Model | |
+| HyperOS version | |
+| Android version | |
+| "Allow restricted settings" needed after adb install | yes / no |
+| Service enabled via | Settings UI / adb settings put |
+
+## Reading (Accessibility tree vs screenshot)
+
+Each cell: yes (text) / yes (desc) / no, plus a short note. States: in stock (IS), out of stock (OOS), sponsored (AD).
+
+| Field | Blinkit | Zepto | Instamart |
+| --- | --- | --- | --- |
+| Product name | | | |
+| Selling price | | | |
+| MRP (struck-through) | | | |
+| Stock state (IS / OOS) | | | |
+| Rating and count | | | |
+| "Ad" / "Sponsored" tag | | | |
+
+## Driving
+
+Each cell: ok / inconclusive / error, plus the workaround and its result.
+
+| Command | Blinkit | Zepto | Instamart |
+| --- | --- | --- | --- |
+| click search bar | | | |
+| type keyword | | | |
+| click suggestion | | | |
+| scroll results (x2) | | | |
+| location: click header, type PIN, click suggestion, header updated | | | |
+
+## Survival (3 h)
+
+| Item | Value |
+| --- | --- |
+| Settings on | Stay awake, charging, Autostart, No restrictions, locked in recents |
+| survival.sh check output | |
+
+## Decision per app
+
+| App | Read pass | Drive pass | Decision |
+| --- | --- | --- | --- |
+| Blinkit | | | |
+| Zepto | | | |
+| Instamart | | | |
+
+## PRD edits needed
+
+- Decision table: "Expo development build (EAS), sideloaded APK" becomes "Plain Kotlin Android app, Gradle debug APK, adb install".
+- Architecture: "Native module … Expo Modules API … EAS" paragraph rewritten for a single Kotlin app.
+- F2: device wording confirmed as Redmi Pad 2 with the HyperOS steps found here.
+- Open questions: remove the Galaxy A71 line.
+```
+
+Fill the Device table from Task 1 and Task 2 Step 8.
+
+- [ ] **Step 2: Blinkit — search and results**
+
+User opens Blinkit on the home screen. Run, in order, checking each exit code:
+
+```bash
+scripts/spike/cmd.sh dump
+scripts/spike/cmd.sh click "Search"        # use the exact label from the dump if it differs
+scripts/spike/cmd.sh type "sunscreen"
+scripts/spike/cmd.sh dump                  # read suggestion texts from this dump
+scripts/spike/cmd.sh click "<an exact suggestion text>"
+scripts/spike/cmd.sh dump                  # results page
+scripts/spike/cmd.sh scroll
+scripts/spike/cmd.sh dump
+scripts/spike/cmd.sh scroll
+scripts/spike/cmd.sh dump
+```
+
+For each results dump, open `spike/dumps/<id>.png` beside `spike/dumps/<id>.json` and, for each product card on screen, find its name, selling price, MRP, rating, Add/"Notify me" button and any "Ad" label in the JSON. Record yes (text) / yes (desc) / no in the Driving and Reading tables.
+
+- [ ] **Step 3: Blinkit — three product cards**
+
+User opens, one at a time, an in-stock product, an out-of-stock product ("Notify me" or similar) and a sponsored product (a card tagged "Ad"; try other keywords such as "face wash", "shampoo", "protein" if none shows). After each: `scripts/spike/cmd.sh dump`. Record the six fields per state.
+
+- [ ] **Step 4: Blinkit — location change**
+
+```bash
+scripts/spike/cmd.sh click "<address header text from the home dump>"
+scripts/spike/cmd.sh dump                  # find the location search field
+scripts/spike/cmd.sh click "<search field label>"   # if the field is not already focused
+scripts/spike/cmd.sh type "<a Delhi NCR PIN>"
+scripts/spike/cmd.sh dump                  # read suggestions
+scripts/spike/cmd.sh click "<exact suggestion text>"
+scripts/spike/cmd.sh dump                  # header must now show the new area
+```
+
+Record in the location row. Do not write the PIN or the address in the findings doc; write "header updated: yes/no".
+
+- [ ] **Step 5: Zepto — Steps 2 to 4 again**
+
+User opens Zepto (`adb shell monkey -p com.zeptoconsumerapp 1`). Repeat Steps 2, 3 and 4 with Zepto's labels.
+
+- [ ] **Step 6: Instamart — Steps 2 to 4 again**
+
+User opens Instamart (inside Swiggy, tap the Instamart tab first, or the standalone app per D2). Repeat Steps 2, 3 and 4.
+
+- [ ] **Step 7: Retry failures once with a workaround**
+
+For each `inconclusive` or `error` cell, try one workaround through `cmd.sh`: a more specific `click` label, clicking the field before `type`, or `scroll` on a different screen. Record what was tried and whether it returned `ok`.
+
+- [ ] **Step 8: Scrub and commit**
+
+```bash
+grep -nE '\b[1-8][0-9]{5}\b|[6-9][0-9]{9}|@[a-z0-9.-]+\.[a-z]{2,}' docs/spike/*-feasibility-findings.md || echo "clean"
+```
+
+Expected: `clean` (no PIN codes, mobile numbers or emails). Fix any hit, then:
+
+```bash
+git add docs/spike/
+git commit -m "Add spike findings: reading and driving"
+```
+
+---
+
+### Task 6: 3-hour survival run and decision
+
+**Files:**
+- Modify: `docs/spike/2026-12-04-feasibility-findings.md`
+
+**Interfaces:**
+- Consumes: `scripts/spike/survival.sh` (Task 4), findings from Task 5.
+
+- [ ] **Step 1: Set up and start**
+
+Tablet charging, Stay awake on, Autostart on, battery No restrictions, Shelf Audit locked in recents, service on. User opens Blinkit on a results page and leaves the tablet alone.
+
+Run: `scripts/spike/survival.sh start`
+Expected: `T0=<epoch>; run check after HH:MM`.
+
+- [ ] **Step 2: Check after 3 hours**
+
+Run: `scripts/spike/survival.sh check; echo "exit=$?"`
+Expected: about 180 lines, `0 gaps>120s, 1 instances, 0 stale: PASS`, `exit=0`.
+
+If FAIL: record the output and the settings, change one HyperOS setting (the one most likely to blame: battery restriction, Autostart, recents lock), and repeat from Step 1. Each run writes its own `heartbeat-<T0>.log`.
+
+- [ ] **Step 3: Decide per app**
+
+Fill the Survival table and the Decision table. Per app:
+- Read pass: all six fields found in the tree for IS, OOS and AD states and matching the screenshot. Any missing field means FAIL and "milestone 1b needed for <fields>".
+- Drive pass: every Driving row `ok`, directly or after a recorded workaround.
+- Decision: "go to pilot", or "milestone 1b (OCR) for <fields>", or "blocked: <reason>".
+
+- [ ] **Step 4: Scrub and commit**
+
+```bash
+grep -nE '\b[1-8][0-9]{5}\b|[6-9][0-9]{9}|@[a-z0-9.-]+\.[a-z]{2,}' docs/spike/*-feasibility-findings.md || echo "clean"
+git add docs/spike/
+git commit -m "Complete spike findings: survival and per-app decision"
+```
+
+Expected: `clean`, then the commit.
