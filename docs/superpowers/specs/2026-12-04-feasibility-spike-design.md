@@ -22,6 +22,9 @@ Prove, on the Redmi Pad 2, that an Accessibility Service can:
 | Scope | Read **and** drive | Catches apps that ignore `ACTION_SET_TEXT` or gestures before the pilot is built. |
 | Evidence | Dumps and screenshots read by hand against each other; results in a markdown findings doc | About 20 one-off yes/no calls. A parser would be thrown away, and the real field extraction belongs to the Kotlin adapters in the pilot. |
 | Repo | Public | Dumps and screenshots stay git-ignored; the findings doc is scrubbed. |
+| Install path (found 4 Dec) | APK copied to the tablet's Downloads and installed from File Manager | HyperOS gates "Install via USB" and "USB debugging (Security settings)" behind a SIM card; the tablet has none. `adb install` and `adb shell settings put secure …` are unavailable; broadcasts, screenshots, file reads and key events still work. |
+| Accounts (decided 4 Dec) | Guest mode in all three apps, no logins | Location can be set per PIN without an account; removes the account-blocking risk. Login only if a platform blocks or limits guests. Supersedes the separate-audit-account rule for the spike. |
+| Display (found 4 Dec) | Tablet runs in phone layout (`adb shell wm size 1080x2400`, `wm density 420`) during runs; `wm size reset`/`wm density reset` after | Blinkit's tablet-layout address picker draws an empty sheet (two stacked copies); its phone layout works. |
 
 ## Step 0 — Tablet setup (manual, once)
 

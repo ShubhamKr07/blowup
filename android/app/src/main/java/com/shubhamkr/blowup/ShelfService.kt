@@ -134,7 +134,10 @@ class ShelfService : AccessibilityService() {
             acted = swipe(target)
             held = acted && waitFor(changed)
         }
-        return outcome(acted, alreadyHeld, held, pkg, rootInActiveWindow?.packageName?.toString())
+        // The active window is briefly null while a screen changes; wait for it to settle.
+        var nowPkg: String? = null
+        waitFor { nowPkg = rootInActiveWindow?.packageName?.toString(); nowPkg != null }
+        return outcome(acted, alreadyHeld, held, pkg, nowPkg)
     }
 
     private fun waitFor(check: () -> Boolean): Boolean {

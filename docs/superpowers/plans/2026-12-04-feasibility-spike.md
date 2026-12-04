@@ -20,7 +20,9 @@
 - The service acts only when the active window's package is one of the three target packages in `shelf_service.xml`. It refuses everything else.
 - Password nodes are never dumped or matched: text becomes `"<redacted>"`.
 - Commands are accepted only from senders holding `android.permission.DUMP` (the adb shell).
-- One audit account per platform on the second phone number; never the account used for real orders.
+- Apps run as **guest** (no login; decided 4 Dec). Deny location permission in every app; set the delivery location through the app's own picker.
+- During any run, the tablet is in **phone layout**: `adb shell wm size 1080x2400 && adb shell wm density 420`; restore with `adb shell wm size reset && adb shell wm density reset` (Blinkit's tablet-layout picker is blank).
+- No SIM on the tablet, so "Install via USB" and "USB debugging (Security settings)" cannot be enabled: install new APKs by `adb push … /sdcard/Download/shelf-audit-spike.apk` and tapping it in File Manager; enable the service in Settings › Accessibility (after App info › ⋮ › Allow restricted settings).
 - The repo is public. `spike/dumps/` is git-ignored. The findings doc must not contain PIN codes, addresses, account names, phone numbers, emails or order details.
 - Never try to get past a login wall, CAPTCHA or block screen. Stop and record it.
 - Device file root: `/sdcard/Android/data/com.shubhamkr.blowup/files` (written `$DEV` below).
@@ -662,7 +664,10 @@ class ShelfService : AccessibilityService() {
             acted = swipe(target)
             held = acted && waitFor(changed)
         }
-        return outcome(acted, alreadyHeld, held, pkg, rootInActiveWindow?.packageName?.toString())
+        // The active window is briefly null while a screen changes; wait for it to settle.
+        var nowPkg: String? = null
+        waitFor { nowPkg = rootInActiveWindow?.packageName?.toString(); nowPkg != null }
+        return outcome(acted, alreadyHeld, held, pkg, nowPkg)
     }
 
     private fun waitFor(check: () -> Boolean): Boolean {
