@@ -6,14 +6,14 @@
 
 **Architecture:** A zero-dependency Kotlin Android app (`android/`) with one Accessibility Service and one status screen. The Mac sends commands over `adb shell am broadcast`. The service runs them one at a time on a background thread, checks a postcondition for each, and writes results under a per-request folder that the Mac pulls. A heartbeat line every 60 s, plus a Mac-side checker bounded by start and end times, proves survival.
 
-**Tech Stack:** Kotlin 2.2.10, Android Gradle Plugin 8.11.0, Gradle 8.14.3 (all already in `~/.gradle`), compileSdk/targetSdk 36, minSdk 33, Android SDK framework only (`org.json`, `android.accessibilityservice`), bash + awk on the Mac, adb.
+**Tech Stack:** Kotlin 2.2.10, Android Gradle Plugin 8.11.0, Gradle 8.14.3 (all already in `~/.gradle`), compileSdk/targetSdk 36, minSdk 33, Android SDK framework only (`org.json`, `android.accessibilityservice`), JUnit 4 for unit tests, bash + awk + python3 on the Mac, adb.
 
 **Spec:** `docs/superpowers/specs/2026-12-04-feasibility-spike-design.md`
 
 ## Global Constraints
 
 - Device: Redmi Pad 2 (HyperOS). Data source is the native apps, never the websites.
-- App: plain Kotlin, package and applicationId `com.shubhamkr.blowup`, minSdk 33. No Expo, no EAS, no AndroidX, no third-party libraries.
+- App: plain Kotlin, package and applicationId `com.shubhamkr.blowup`, minSdk 33. No Expo, no EAS, no AndroidX, no third-party runtime libraries (JUnit 4 for unit tests only).
 - Build locally: `cd android && ./gradlew assembleDebug`; install with `adb install -r app/build/outputs/apk/debug/app-debug.apk`.
 - Java: `export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"` before any Gradle command.
 - The app has no INTERNET permission. Nothing leaves the tablet except over adb.
@@ -36,7 +36,9 @@
 | `android/app/src/main/res/xml/shelf_service.xml` | Service config, including the three target packages (single source of truth) |
 | `android/app/src/main/java/com/shubhamkr/blowup/MainActivity.kt` | Status screen: service on or off, last heartbeat, settings button |
 | `android/app/src/main/java/com/shubhamkr/blowup/ShelfService.kt` | Heartbeat, command receiver, dump/type/click/scroll with postconditions |
-| `scripts/spike/cmd.sh` | Mac: lock, fresh request ID, broadcast, wait for result, pull dump and screenshot |
+| `android/app/src/main/java/com/shubhamkr/blowup/Verdict.kt` | Pure rules: which status a command gets, and what counts as a screen change |
+| `android/app/src/test/java/com/shubhamkr/blowup/VerdictTest.kt` | Unit tests for `Verdict.kt` |
+| `scripts/spike/cmd.sh` | Mac: lock, fresh request ID, base64 argument, broadcast, wait for result, pull dump and screenshot |
 | `scripts/spike/survival.sh` | Mac: `start` / `check` / `verdict` for the 3-hour run |
 | `scripts/spike/test_survival.sh` | Tests `survival.sh verdict` on generated logs |
 | `docs/spike/2026-12-04-feasibility-findings.md` | Findings (date in the name = the day the spike runs) |
@@ -52,10 +54,18 @@
 
 - [ ] **Step 1: Turn on USB debugging**
 
-On the Redmi Pad 2: Settings › About device › tap "OS version" 7 times. Then Settings › Additional settings › Developer options: turn on USB debugging (and "USB debugging (Security settings)" if HyperOS offers it, which `adb` needs to inject gestures and settings). Connect over USB and accept the RSA prompt.
+On the Redmi Pad 2: Settings › About device › tap "OS version" 7 times. Sign in to (or create) a Xiaomi account on the tablet first: HyperOS only lets you turn on the next two switches with one. Then Settings › Additional settings › Developer options, and turn on:
+- **USB debugging**
+- **Install via USB**: without it, `adb install` fails with `INSTALL_FAILED_USER_RESTRICTED` and Task 2 stalls.
+- **USB debugging (Security settings)**: needed for `adb shell settings put` (Task 2 Step 8 fallback) and for `adb` to inject input.
+
+Menu names may differ by HyperOS version; record the ones used. Connect over USB and accept the RSA prompt.
 
 Run: `adb devices`
 Expected: one line ending in `device` (not `unauthorized`).
+
+Run: `adb shell getprop persist.security.adbinput`
+Expected: `1` (Security settings on; the property name is from older MIUI builds, so treat an empty result as "check the switch by eye"). If an install later fails with `INSTALL_FAILED_USER_RESTRICTED`, recheck "Install via USB".
 
 - [ ] **Step 2: Install the three apps and log in**
 
@@ -358,14 +368,144 @@ git commit -m "Add spike app: status screen and heartbeat service"
 ### Task 3: Commands with postconditions, and cmd.sh
 
 **Files:**
+- Modify: `android/app/build.gradle.kts` (JUnit for tests only)
+- Create: `android/app/src/main/java/com/shubhamkr/blowup/Verdict.kt`
+- Create: `android/app/src/test/java/com/shubhamkr/blowup/VerdictTest.kt`
 - Modify (replace whole file): `android/app/src/main/java/com/shubhamkr/blowup/ShelfService.kt`
 - Create: `scripts/spike/cmd.sh`
 
 **Interfaces:**
 - Consumes: Task 2's app, manifest and `shelf_service.xml`.
-- Produces: broadcast action `com.shubhamkr.blowup.CMD` with string extras `op` (`dump|type|click|scroll`), `arg`, `id`. Per request: `$DEV/req/<id>/result.json` = `{"requestId","op","arg","package","status":"ok|error|inconclusive","reason","node":{text,desc,viewId,class,clickable,enabled,scrollable,editable,bounds}}`; for `dump` also `$DEV/req/<id>/dump.json` = `{"requestId","package","nodes":[node,...]}`; a reused ID writes `$DEV/req/<id>/duplicate.json` with `status:"error", reason:"duplicate id"` and leaves the rest alone. `scripts/spike/cmd.sh <op> [arg]` exits 0 only on `ok`, saving `spike/dumps/<id>.result.json`, `spike/dumps/<id>.png`, and for `dump` `spike/dumps/<id>.json`; it prints the request ID on its first line.
+- Produces:
+  - `Verdict.kt` (top-level, pure): `fun changedBeyondChurn(before1: Set<String>, before2: Set<String>, after: Set<String>): Boolean`; `fun outcome(acted: Boolean, alreadyHeld: Boolean, held: Boolean, pkg: String?, nowPkg: String?): Pair<String, String>` returning `(status, reason)`.
+  - Broadcast action `com.shubhamkr.blowup.CMD` with string extras `op` (`dump|type|click|scroll`), `id`, and optional `arg64` (the argument as base64 of its UTF-8 bytes; absent means empty).
+  - Per request: `$DEV/req/<id>/result.json` = `{"requestId","op","arg","package","status":"ok|error|inconclusive","reason","node":{text,desc,viewId,class,clickable,enabled,scrollable,editable,bounds}}`. For `dump`, also `$DEV/req/<id>/dump.json` = `{"requestId","package","nodes":[node,...]}`. A reused ID writes `$DEV/req/<id>/duplicate.json` with `status:"error", reason:"duplicate id"` and leaves the rest alone.
+  - `scripts/spike/cmd.sh <op> [arg]`: prints the request ID first, then the result JSON. Exits 0 only on `ok`. Saves `spike/dumps/<id>.result.json`, `spike/dumps/<id>.png`, and for `dump` `spike/dumps/<id>.json`.
 
-- [ ] **Step 1: Replace ShelfService.kt**
+**Rules the service must follow** (from the spec and the Codex plan review):
+- `ok` needs all three: the action was accepted (`performAction` or `dispatchGesture` returned `true`), the postcondition was not already true before acting, and it is true after.
+- A rejected action is `error` even if the screen changes by itself.
+- Screens that change on their own (auto-rotating banners) must not count as a result. The service takes two snapshots 500 ms apart before acting; for `click` and `scroll`, a change means a text present in both snapshots is gone afterwards. New text appearing never counts on its own.
+
+- [ ] **Step 1: Add JUnit for unit tests**
+
+In `android/app/build.gradle.kts`, append at the end of the file:
+
+```kotlin
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+}
+```
+
+- [ ] **Step 2: Write the failing test**
+
+`android/app/src/test/java/com/shubhamkr/blowup/VerdictTest.kt`:
+
+```kotlin
+package com.shubhamkr.blowup
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class VerdictTest {
+    private val pkg = "com.grofers.customerapp"
+
+    @Test
+    fun rejectedActionIsErrorEvenIfScreenChanged() {
+        assertEquals("error", outcome(acted = false, alreadyHeld = false, held = true, pkg = pkg, nowPkg = pkg).first)
+    }
+
+    @Test
+    fun alreadyTrueBeforeActionIsInconclusive() {
+        assertEquals("inconclusive", outcome(acted = true, alreadyHeld = true, held = true, pkg = pkg, nowPkg = pkg).first)
+    }
+
+    @Test
+    fun leavingTheAppIsInconclusive() {
+        val (status, reason) = outcome(acted = true, alreadyHeld = false, held = true, pkg = pkg, nowPkg = "com.android.launcher")
+        assertEquals("inconclusive", status)
+        assertTrue(reason.contains("com.android.launcher"))
+    }
+
+    @Test
+    fun acceptedActionWithoutEffectIsInconclusive() {
+        assertEquals("inconclusive", outcome(acted = true, alreadyHeld = false, held = false, pkg = pkg, nowPkg = pkg).first)
+    }
+
+    @Test
+    fun acceptedActionWithEffectIsOk() {
+        assertEquals("ok" to "", outcome(acted = true, alreadyHeld = false, held = true, pkg = pkg, nowPkg = pkg))
+    }
+
+    @Test
+    fun bannerChurnAloneIsNotAChange() {
+        val b1 = setOf("Search", "Banner 1")
+        val b2 = setOf("Search", "Banner 2")
+        val after = setOf("Search", "Banner 3")
+        assertFalse(changedBeyondChurn(b1, b2, after))
+    }
+
+    @Test
+    fun realChangeAlongsideChurnIsAChange() {
+        val b1 = setOf("Search", "Banner 1")
+        val b2 = setOf("Search", "Banner 2")
+        val after = setOf("sunscreen", "Banner 3")
+        assertTrue(changedBeyondChurn(b1, b2, after))
+    }
+
+    @Test
+    fun addOnlyChangeIsNotCountedSoItCannotFalselyPass() {
+        val s = setOf("Search", "Cart")
+        assertFalse(changedBeyondChurn(s, s, s + "New sheet"))
+    }
+
+    @Test
+    fun stillScreenWithNoChangeIsNotAChange() {
+        val s = setOf("Search", "Cart")
+        assertFalse(changedBeyondChurn(s, s, s))
+    }
+}
+```
+
+- [ ] **Step 3: Run it to verify it fails**
+
+Run: `cd android && ./gradlew testDebugUnitTest`
+Expected: FAIL with `Unresolved reference 'outcome'` and `Unresolved reference 'changedBeyondChurn'`.
+
+- [ ] **Step 4: Write Verdict.kt**
+
+`android/app/src/main/java/com/shubhamkr/blowup/Verdict.kt`:
+
+```kotlin
+package com.shubhamkr.blowup
+
+/**
+ * True when a text present in both snapshots taken before the action is gone after it.
+ * Texts that change on their own (rotating banners, timers) are never in both snapshots, so they never count.
+ * ponytail: an action that only adds content (nothing disappears) reports inconclusive, never a false ok;
+ * add an "appeared" rule if the spike shows such actions.
+ */
+fun changedBeyondChurn(before1: Set<String>, before2: Set<String>, after: Set<String>): Boolean =
+    ((before1 intersect before2) - after).isNotEmpty()
+
+/** Status and reason for a type, click or scroll command. Only an accepted action with an observed effect is ok. */
+fun outcome(acted: Boolean, alreadyHeld: Boolean, held: Boolean, pkg: String?, nowPkg: String?): Pair<String, String> = when {
+    !acted -> "error" to "action rejected"
+    alreadyHeld -> "inconclusive" to "postcondition already true before the action"
+    nowPkg != pkg -> "inconclusive" to "foreground changed to $nowPkg"
+    !held -> "inconclusive" to "action accepted but postcondition failed"
+    else -> "ok" to ""
+}
+```
+
+- [ ] **Step 5: Run the tests to verify they pass**
+
+Run: `cd android && ./gradlew testDebugUnitTest`
+Expected: `BUILD SUCCESSFUL`; `android/app/build/test-results/testDebugUnitTest/TEST-com.shubhamkr.blowup.VerdictTest.xml` shows `tests="9" failures="0" errors="0"`.
+
+- [ ] **Step 6: Replace ShelfService.kt**
 
 ```kotlin
 package com.shubhamkr.blowup
@@ -383,6 +523,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.util.Base64
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONArray
@@ -410,7 +551,10 @@ class ShelfService : AccessibilityService() {
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val id = intent.getStringExtra("id") ?: return
-            handle(id, intent.getStringExtra("op").orEmpty(), intent.getStringExtra("arg").orEmpty())
+            val arg = intent.getStringExtra("arg64")
+                ?.let { String(Base64.decode(it, Base64.DEFAULT), Charsets.UTF_8) }
+                .orEmpty()
+            handle(id, intent.getStringExtra("op").orEmpty(), arg)
         }
     }
 
@@ -478,27 +622,28 @@ class ShelfService : AccessibilityService() {
             else -> return "error" to "unknown op $op"
         }
         res.put("node", describe(target))
-        val before = visibleTexts()
-        val acted = when (op) {
+
+        // Two snapshots before acting, so texts that change on their own are ignored.
+        val before1 = visibleTexts()
+        Thread.sleep(500)
+        val before2 = visibleTexts()
+        val changed = { changedBeyondChurn(before1, before2, visibleTexts()) }
+        val typed = { target.refresh() && target.text?.toString() == arg }
+
+        val alreadyHeld = op == "type" && typed()
+        var acted = when (op) {
             "type" -> target.performAction(
                 AccessibilityNodeInfo.ACTION_SET_TEXT,
                 Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, arg) })
             "click" -> target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             else -> target.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
         }
-        var held = waitFor {
-            if (op == "type") target.refresh() && target.text?.toString() == arg else visibleTexts() != before
+        var held = acted && waitFor(if (op == "type") typed else changed)
+        if (op == "scroll" && !held) {
+            acted = swipe(target)
+            held = acted && waitFor(changed)
         }
-        if (!held && op == "scroll") {
-            swipe(target)
-            held = waitFor { visibleTexts() != before }
-        }
-        val now = rootInActiveWindow?.packageName?.toString()
-        return when {
-            now != pkg -> "inconclusive" to "foreground changed to $now"
-            !held -> "inconclusive" to "action returned $acted but postcondition failed"
-            else -> "ok" to ""
-        }
+        return outcome(acted, alreadyHeld, held, pkg, rootInActiveWindow?.packageName?.toString())
     }
 
     private fun waitFor(check: () -> Boolean): Boolean {
@@ -509,13 +654,14 @@ class ShelfService : AccessibilityService() {
         return false
     }
 
-    private fun swipe(n: AccessibilityNodeInfo) {
+    /** Vertical swipe over the node; returns whether the system accepted the gesture. */
+    private fun swipe(n: AccessibilityNodeInfo): Boolean {
         val r = Rect().also(n::getBoundsInScreen)
         val path = Path().apply {
             moveTo(r.exactCenterX(), r.top + r.height() * 0.8f)
             lineTo(r.exactCenterX(), r.top + r.height() * 0.2f)
         }
-        dispatchGesture(GestureDescription.Builder()
+        return dispatchGesture(GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 400)).build(), null, null)
     }
 
@@ -567,12 +713,12 @@ class ShelfService : AccessibilityService() {
 }
 ```
 
-- [ ] **Step 2: Build and install**
+- [ ] **Step 7: Build, test and install**
 
-Run: `cd android && ./gradlew assembleDebug && adb install -r app/build/outputs/apk/debug/app-debug.apk`
+Run: `cd android && ./gradlew testDebugUnitTest assembleDebug && adb install -r app/build/outputs/apk/debug/app-debug.apk`
 Expected: `BUILD SUCCESSFUL`, then `Success`. In Accessibility settings the service is still on (turn it on again if the reinstall turned it off).
 
-- [ ] **Step 3: Write cmd.sh**
+- [ ] **Step 8: Write cmd.sh**
 
 `scripts/spike/cmd.sh`:
 
@@ -593,8 +739,12 @@ trap 'rmdir "$out/.lock"' EXIT
 
 id=$(uuidgen | tr 'A-Z' 'a-z')
 echo "$id"
+# The argument travels as base64 (only A-Z a-z 0-9 + / =), so adb's remote shell can't mangle
+# spaces, quotes or Unicode. An empty argument is sent as no extra at all.
+extra=()
+if [ -n "$arg" ]; then extra=(--es arg64 "$(printf '%s' "$arg" | base64 | tr -d '\n')"); fi
 adb shell am broadcast -a com.shubhamkr.blowup.CMD -p com.shubhamkr.blowup \
-  --es op "$op" --es arg "$(printf '%q' "$arg")" --es id "$id" >/dev/null
+  --es op "$op" --es id "$id" ${extra[@]+"${extra[@]}"} >/dev/null
 
 res=""
 for _ in $(seq 40); do
@@ -604,19 +754,16 @@ for _ in $(seq 40); do
 done
 [ -n "$res" ] || { echo "timeout: no result for $id"; exit 1; }
 
-echo "$res" | tee "$out/$id.result.json"
+printf '%s\n' "$res" | tee "$out/$id.result.json"
 if [ "$op" = dump ]; then adb pull "$dev/$id/dump.json" "$out/$id.json" >/dev/null; fi
 adb exec-out screencap -p > "$out/$id.png"
 
-case "$res" in
-  *'"status":"ok"'*) exit 0 ;;
-  *) exit 1 ;;
-esac
+printf '%s' "$res" | python3 -c 'import json, sys; sys.exit(json.load(sys.stdin)["status"] != "ok")'
 ```
 
 Run: `chmod +x scripts/spike/cmd.sh`
 
-- [ ] **Step 4: Verify dump on a target app**
+- [ ] **Step 9: Verify dump on a target app**
 
 ```bash
 adb shell monkey -p com.grofers.customerapp 1 >/dev/null; sleep 5
@@ -625,7 +772,21 @@ scripts/spike/cmd.sh dump; echo "exit=$?"
 
 Expected: a UUID line, a JSON line containing `"status":"ok"` and `"package":"com.grofers.customerapp"`, `exit=0`. `spike/dumps/<id>.json` exists and `grep -c '"bounds"' spike/dumps/<id>.json` prints a number above 10. `spike/dumps/<id>.png` opens as a screenshot.
 
-- [ ] **Step 5: Verify the foreground guard**
+- [ ] **Step 10: Verify the argument round trip**
+
+With Blinkit still in front (`dump` ignores `arg` but echoes it back in `result.json`):
+
+```bash
+for a in "sunscreen" "sunscreen spf 50" "L'Oréal \"Revitalift\" 30 ml" "  two  spaces  " "₹499 · 4.2★" ""; do
+  scripts/spike/cmd.sh dump "$a" >/dev/null || true
+  got=$(python3 -c 'import json,sys,glob,os; f=max(glob.glob("spike/dumps/*.result.json"), key=os.path.getmtime); print(json.load(open(f))["arg"], end="")')
+  if [ "$got" = "$a" ]; then echo "ok   [$a]"; else echo "FAIL [$a] -> [$got]"; fi
+done
+```
+
+Expected: six `ok` lines, no `FAIL`.
+
+- [ ] **Step 11: Verify the foreground guard**
 
 ```bash
 adb shell am start -n com.shubhamkr.blowup/.MainActivity >/dev/null; sleep 2
@@ -634,13 +795,13 @@ scripts/spike/cmd.sh dump; echo "exit=$?"
 
 Expected: `"status":"error"`, reason `foreground com.shubhamkr.blowup not allowed`, `exit=1`, no `<id>.json` pulled.
 
-- [ ] **Step 6: Verify duplicate-ID refusal and the lock**
+- [ ] **Step 12: Verify duplicate-ID refusal and the lock**
 
 ```bash
 adb shell monkey -p com.grofers.customerapp 1 >/dev/null; sleep 5
 DEV=/sdcard/Android/data/com.shubhamkr.blowup/files
-adb shell am broadcast -a com.shubhamkr.blowup.CMD -p com.shubhamkr.blowup --es op dump --es id dup-test >/dev/null; sleep 2
-adb shell am broadcast -a com.shubhamkr.blowup.CMD -p com.shubhamkr.blowup --es op dump --es id dup-test >/dev/null; sleep 2
+adb shell am broadcast -a com.shubhamkr.blowup.CMD -p com.shubhamkr.blowup --es op dump --es id dup-test >/dev/null; sleep 3
+adb shell am broadcast -a com.shubhamkr.blowup.CMD -p com.shubhamkr.blowup --es op dump --es id dup-test >/dev/null; sleep 3
 adb shell ls $DEV/req/dup-test; adb shell cat $DEV/req/dup-test/duplicate.json; echo
 adb shell rm -r $DEV/req/dup-test
 mkdir -p spike/dumps/.lock; scripts/spike/cmd.sh dump; echo "exit=$?"; rmdir spike/dumps/.lock
@@ -648,31 +809,36 @@ mkdir -p spike/dumps/.lock; scripts/spike/cmd.sh dump; echo "exit=$?"; rmdir spi
 
 Expected: the folder lists `dump.json duplicate.json result.json`; `duplicate.json` has `"reason":"duplicate id"`; the locked run prints `another command is running…` and `exit=1`.
 
-- [ ] **Step 7: Verify type, click and scroll in Blinkit**
+- [ ] **Step 13: Verify type, click and scroll in Blinkit**
 
 With Blinkit open on its home screen:
 
 ```bash
 scripts/spike/cmd.sh click "Search"; echo "exit=$?"
 scripts/spike/cmd.sh type "sunscreen"; echo "exit=$?"
+scripts/spike/cmd.sh type "sunscreen"; echo "exit=$?"
 scripts/spike/cmd.sh dump
 ```
 
-Expected: `click` returns `ok` with a `node` whose bounds sit on the search bar (if it reports `N matches`, rerun with the exact label it lists). `type` returns `ok` and its `node.editable` is `true`. The dump's screenshot shows "sunscreen" in the field.
+Expected:
+- `click` returns `ok` with a `node` whose bounds sit on the search bar. If it reports `N matches`, rerun with the exact label it lists.
+- The first `type` returns `ok` and its `node.editable` is `true`.
+- The second `type` returns `inconclusive` with `postcondition already true before the action`, which shows the already-held guard.
+- The dump's screenshot shows "sunscreen" in the field.
 
-Then submit the search by clicking a suggestion from the dump (e.g. `scripts/spike/cmd.sh click "sunscreen spf 50"`; pick an exact suggestion text from the dump), and on the results page:
+Then submit the search by clicking a suggestion from the dump, using an exact suggestion text (e.g. `scripts/spike/cmd.sh click "sunscreen spf 50"`). On the results page:
 
 ```bash
 scripts/spike/cmd.sh scroll; echo "exit=$?"
 scripts/spike/cmd.sh click "Add"; echo "exit=$?"
 ```
 
-Expected: `scroll` returns `ok` with the results list as its `node` (largest scrollable). `click "Add"` returns `error` with `N matches:` (N > 1), showing the ambiguity guard. Do not add anything to the cart.
+Expected: `scroll` returns `ok` with the results list as its `node` (the largest scrollable node). `click "Add"` returns `error` with `N matches:` (N > 1), which shows the ambiguity guard. Do not add anything to the cart.
 
-- [ ] **Step 8: Commit**
+- [ ] **Step 14: Commit**
 
 ```bash
-git add android/app/src/main/java/com/shubhamkr/blowup/ShelfService.kt scripts/spike/cmd.sh
+git add android/app/build.gradle.kts android/app/src scripts/spike/cmd.sh
 git commit -m "Add spike commands: dump, type, click, scroll with postconditions"
 ```
 
