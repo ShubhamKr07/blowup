@@ -129,11 +129,19 @@ class ShelfService : AccessibilityService() {
             "click" -> target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             else -> target.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
         }
+        var method = "action"
+        // Some apps (Zepto) reject ACTION_CLICK on nodes marked clickable; a real tap still works.
+        if (op == "click" && !acted) {
+            method = "gesture"
+            acted = tap(target)
+        }
         var held = acted && waitFor(if (op == "type") typed else changed)
         if (op == "scroll" && !held) {
+            method = "gesture"
             acted = swipe(target)
             held = acted && waitFor(changed)
         }
+        res.put("method", method)
         // The active window is briefly null while a screen changes; wait for it to settle.
         var nowPkg: String? = null
         waitFor { nowPkg = rootInActiveWindow?.packageName?.toString(); nowPkg != null }
@@ -146,6 +154,14 @@ class ShelfService : AccessibilityService() {
             if (check()) return true
         }
         return false
+    }
+
+    /** Tap at the node's centre; returns whether the system accepted the gesture. */
+    private fun tap(n: AccessibilityNodeInfo): Boolean {
+        val r = Rect().also(n::getBoundsInScreen)
+        val path = Path().apply { moveTo(r.exactCenterX(), r.exactCenterY()) }
+        return dispatchGesture(GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 50)).build(), null, null)
     }
 
     /** Vertical swipe over the node; returns whether the system accepted the gesture. */
