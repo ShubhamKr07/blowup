@@ -296,7 +296,8 @@ class ShelfService : AccessibilityService() {
     private val main = Handler(Looper.getMainLooper())
     private var instanceId = ""
     private val files get() = getExternalFilesDir(null)!!
-    private val targets get() = serviceInfo.packageNames?.toSet().orEmpty()
+    // serviceInfo is null until the service is connected (and briefly around reinstalls); treat that as no targets.
+    private val targets get() = serviceInfo?.packageNames?.toSet().orEmpty()
 
     private val heartbeat = object : Runnable {
         override fun run() {
@@ -327,6 +328,7 @@ class ShelfService : AccessibilityService() {
             out += n
             for (i in 0 until n.childCount) walk(n.getChild(i))
         }
+        clearCache() // read the live screen, not a cached copy
         walk(rootInActiveWindow)
         return out
     }
@@ -556,7 +558,8 @@ class ShelfService : AccessibilityService() {
     private val cmdThread = HandlerThread("shelf-cmd")
     private var instanceId = ""
     private val files get() = getExternalFilesDir(null)!!
-    private val targets get() = serviceInfo.packageNames?.toSet().orEmpty()
+    // serviceInfo is null until the service is connected (and briefly around reinstalls); treat that as no targets.
+    private val targets get() = serviceInfo?.packageNames?.toSet().orEmpty()
 
     private val heartbeat = object : Runnable {
         override fun run() {
@@ -713,6 +716,7 @@ class ShelfService : AccessibilityService() {
             out += n
             for (i in 0 until n.childCount) walk(n.getChild(i))
         }
+        clearCache() // read the live screen, not a cached copy
         walk(rootInActiveWindow)
         return out
     }
