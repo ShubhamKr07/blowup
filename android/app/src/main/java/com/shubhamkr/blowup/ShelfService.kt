@@ -57,11 +57,21 @@ class ShelfService : AccessibilityService() {
         main.post(heartbeat)
     }
 
+    // HyperOS can unbind the service without destroying it (seen after a toggle), so stop on both.
+    override fun onUnbind(intent: Intent?): Boolean {
+        stop()
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
+        stop()
+        super.onDestroy()
+    }
+
+    private fun stop() {
         main.removeCallbacks(heartbeat)
         runCatching { unregisterReceiver(receiver) }
         cmdThread.quitSafely()
-        super.onDestroy()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
