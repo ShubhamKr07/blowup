@@ -40,6 +40,7 @@ Gradle project at `android/`, package `com.shubhamkr.blowup`, minSdk 33, Kotlin,
 | `android/app/src/main/res/xml/shelf_service.xml` | Service config: `packageNames` = the three apps' packages; `canPerformGestures`; flags `flagReportViewIds`, `flagIncludeNotImportantViews`, `flagRetrieveInteractiveWindows`. |
 | `android/app/src/main/java/com/shubhamkr/blowup/MainActivity.kt` | One screen: service on or off, time of last heartbeat, "Open Accessibility settings" button. Exists so the app can be locked in recents. |
 | `scripts/spike/cmd.sh` | Mac side: sends a command, waits for its result, pulls the dump and a screenshot. |
+| `scripts/spike/survival.sh` | Mac side: `start` resets the heartbeat log and records T0; `check` validates the 3-hour run. |
 | `.gitignore` | Adds `spike/dumps/`. |
 | `docs/spike/2026-12-04-feasibility-findings.md` | Results (template below). The date in the name is the day the spike runs. |
 
@@ -52,16 +53,28 @@ adb shell am broadcast -a com.shubhamkr.blowup.CMD \
   --es op <dump|type|click|scroll> --es arg "<text>" --es id <requestId>
 ```
 
-| op | Behaviour |
-| --- | --- |
-| `dump` | Writes `<id>.json`: `{"requestId", "package", "nodes": [{text, desc, viewId, class, clickable, enabled, scrollable, editable, bounds}]}` covering every node of the active window. |
-| `type` | `ACTION_SET_TEXT` with `arg` on the focused editable node; else on the first editable node. |
-| `click` | Finds the first node whose text or content description contains `arg` (case-insensitive), goes up to the nearest clickable parent, `ACTION_CLICK`. |
-| `scroll` | `ACTION_SCROLL_FORWARD` on the first scrollable node; if that fails, a vertical swipe gesture (`dispatchGesture`) over the middle of the screen. |
+An action returning `true` is never enough on its own. Every command picks exactly one target node, reports which one, and checks a postcondition before it reports `ok`:
 
-Each command writes `<id>.result` holding `ok` or `error: <reason>` to the app's external files folder (`/sdcard/Android/data/com.shubhamkr.blowup/files/`).
+| op | Target (must be exactly one) | Postcondition for `ok` |
+| --- | --- | --- |
+| `dump` | The active window | n/a. Writes `dump.json`: `{"requestId", "package", "nodes": [{text, desc, viewId, class, clickable, enabled, scrollable, editable, bounds}]}` covering every node. |
+| `type` | The focused editable node; if none is focused, the only editable node on screen | Re-read (`refresh()`) the node: its text equals `arg`. |
+| `click` | The node whose text or content description contains `arg` (case-insensitive), lifted to its nearest clickable parent | Within 2 s the window content changes: the set of visible node texts differs from before the click, or a new window opens. |
+| `scroll` | The scrollable node with the largest on-screen area | Within 2 s the set of visible node texts differs from before. `ACTION_SCROLL_FORWARD` first; if the postcondition fails, one vertical swipe (`dispatchGesture`) over that node's bounds, then check again. |
 
-`cmd.sh <op> [arg]`: makes a request ID (`date +%s`), sends the broadcast, waits up to 10 s for `<id>.result`, prints it, and exits 1 on `error` or timeout. On `ok` it pulls `<id>.json` (for `dump`) and saves `adb exec-out screencap -p` as `spike/dumps/<id>.png`.
+For every op, the active package after the action must still be the same target app.
+
+Outcomes, written as `result.json` = `{"requestId", "op", "arg", "status", "reason", "package", "node": {text, desc, viewId, class, bounds}}`:
+- `ok`: exactly one target, the action ran, the postcondition held.
+- `error`: no target, or more than one match (`reason` lists the candidates so `arg` can be made more specific), or the foreground app isn't allowed.
+- `inconclusive`: the action returned `true` but the postcondition failed. It counts as a failure in the findings.
+
+**Request isolation.** `cmd.sh <op> [arg]`:
+1. Takes a lock (`mkdir spike/dumps/.lock`) and refuses to run if another command is in flight.
+2. Uses a fresh `uuidgen` request ID and sends the broadcast.
+3. The service writes everything for that request under `files/req/<id>/` and refuses an ID whose folder already exists (`error: duplicate id`). Commands run one at a time on the service's main thread.
+4. `cmd.sh` waits up to 10 s for `req/<id>/result.json`, prints it, pulls `dump.json` (for `dump`) and saves `adb exec-out screencap -p` as `spike/dumps/<id>.png`.
+5. It exits 0 only on `ok`, else 1, then releases the lock. A timed-out ID is abandoned; a retry always uses a new ID, so a late result can never be read as the answer to another command.
 
 ### Guards
 
@@ -76,6 +89,8 @@ On `onServiceConnected` the service picks `instanceId` = a new UUID and starts a
 ```
 <epochSec> <instanceId> <nodeCount of active window> <active package>
 ```
+
+The file is opened in append mode on each write, so deleting it from the Mac starts a fresh log without restarting the service.
 
 ## Procedure
 
@@ -92,22 +107,47 @@ If an app shows a login wall, CAPTCHA or block screen, stop and log it. Never tr
 
 ### 3-hour survival
 
-Setup: tablet charging, Stay awake on, Autostart on for the app, battery set to No restrictions, app locked in recents, service on, one target app open on a results page. Leave it for 3 h, then:
+Setup: tablet charging, Stay awake on, Autostart on for the app, battery set to No restrictions, app locked in recents, service on, one target app open on a results page.
+
+`scripts/spike/survival.sh` bounds each run so old heartbeats can never count. Both times come from the tablet's clock, so Mac clock skew doesn't matter.
+
+- `survival.sh start`: deletes `heartbeat.log` on the tablet and saves the tablet's `date +%s` as `T0` in `spike/dumps/survival-t0`.
+- `survival.sh check` (after at least 3 h): reads `NOW` from the tablet, pulls the log to `spike/dumps/heartbeat-<T0>.log`, and runs:
 
 ```
-adb pull /sdcard/Android/data/com.shubhamkr.blowup/files/heartbeat.log spike/dumps/
-awk 'NR>1 && $1-p>120 {g++} {p=$1; ids[$2]} END {n=0; for (i in ids) n++; print NR" lines, "g+0" gaps>120s, "n" instances"}' spike/dumps/heartbeat.log
+awk -v t0="$T0" -v now="$NOW" '
+  BEGIN { p = t0 }
+  $1 < t0 { stale++ }
+  { if ($1 - p > 120) g++; p = $1; ids[$2] }
+  END {
+    if (now - p > 120) g++
+    n = 0; for (i in ids) n++
+    ok = (now - t0 >= 10800 && g == 0 && n == 1 && stale == 0)
+    print NR " lines, " g+0 " gaps>120s, " n " instances, " stale+0 " stale: " (ok ? "PASS" : "FAIL")
+  }' "spike/dumps/heartbeat-$T0.log"
 ```
 
-Pass: at least 180 lines, 0 gaps, 1 instance.
+How this rules out stale or partial data:
+- The gap check starts at `T0` and ends at `NOW`. A missing first heartbeat, or a service that died before the end, shows as a gap.
+- At least 3 h must have passed since `T0`.
+- There must be exactly one service instance and no lines older than `T0`.
 
-If it fails, record which setting was on, change one HyperOS setting, and run it again.
+If it fails, record which settings were on, change one HyperOS setting, and run `start` again. Each run gets its own log file.
 
 ## Pass criteria (milestone 1)
 
-1. **Read:** name, selling price, MRP, stock state, rating and "Ad" tag are readable in all three apps, or an OCR fallback (screen capture plus on-device text recognition) is chosen for each app where any of them isn't.
-2. **Drive:** `type`, `click` and `scroll`, plus the location change, work in all three apps, or each failure is recorded with a workaround that was tried and worked.
-3. **Survive:** the 3-hour check passes.
+1. **Read:** name, selling price, MRP, stock state, rating and "Ad" tag are read from the Accessibility tree in all three apps, on an in-stock, an out-of-stock and a sponsored card, and match the screenshot. If any field is missing in any app, milestone 1 **fails** for that app. Choosing a fallback does not count as passing; it triggers milestone 1b below.
+2. **Drive:** `type`, `click` and `scroll` return `ok` (postcondition held) in all three apps, and the location change shows the new area in the header dump. An `inconclusive` or `error` result counts as a failure unless a workaround is then run through `cmd.sh` and returns `ok`.
+3. **Survive:** `survival.sh check` prints PASS.
+
+### Milestone 1b — OCR fallback proof (only if criterion 1 fails for some app)
+
+Runs before the pilot, only for the apps and fields that failed. Nothing OCR-related is built otherwise.
+
+- Capture: `AccessibilityService.takeScreenshot` (API 30+) of the card region, taken from the card node's bounds in the tree.
+- Recognition: ML Kit on-device text recognition (Latin).
+- Test set: at least 10 cards per state (in stock, out of stock, sponsored) per affected app, every field compared with a hand reading of the screenshot.
+- Pass: at least 95% of the affected fields match (the PRD's accuracy bar), and each state reaches 95% on its own. Below that, the app is dropped from v1 or reconsidered with the user.
 
 ## Verification during the build
 
@@ -116,8 +156,9 @@ Checked on the device, no unit tests (the service is Android API glue; the pilot
 - App installs with `adb install`, the status screen opens.
 - Service can be switched on in Accessibility settings. Note whether HyperOS asked for "Allow restricted settings" after an adb install.
 - `cmd.sh dump` with a target app in front returns JSON with non-zero nodes. With the status screen in front it returns the foreground error.
-- `type`, `click` and `scroll` each return `ok` on a known field or list in one app.
-- `heartbeat.log` gains a line each minute.
+- `type`, `click` and `scroll` each return `ok` with the expected `node` on a known field or list in one app; `click` on a text that appears twice returns `error` listing both candidates.
+- `heartbeat.log` gains a line each minute; `survival.sh start` empties it and the next minute adds one line.
+- Running `cmd.sh` twice at once: the second refuses (lock). Sending the same ID twice: the service returns `error: duplicate id`.
 
 ## Findings doc template
 
@@ -127,7 +168,7 @@ Checked on the device, no unit tests (the service is Android API glue; the pilot
 - Reading: table of field × app, with yes or no plus property (`text` or `desc`) and a note.
 - Driving: table of command (type, click, scroll, location) × app, with ok or failed plus the workaround used.
 - Survival: lines, gaps, instances; HyperOS settings used.
-- Decision per app: go, or OCR fallback for which fields.
+- Decision per app: go, or milestone 1b needed for which fields (and its result, if run).
 - PRD edits needed: stack decision row (Expo replaced by plain Kotlin), architecture "Native module" paragraph, F2 device wording, removal of the Galaxy A71 open-question line.
 
 ## Out of scope
