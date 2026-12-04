@@ -1,0 +1,82 @@
+# Feasibility Spike Findings
+
+Spec: docs/superpowers/specs/2026-12-04-feasibility-spike-design.md
+Run date: 4 Dec 2026. All apps run as guest, tablet in phone layout (1080x2400, density 420), location permission denied, delivery location set through each app's own picker to a Delhi NCR PIN.
+
+## Device
+
+| Item | Value |
+| --- | --- |
+| Model | Redmi Pad 2 (2505DRP06I, `koto_in_global`) |
+| HyperOS version | OS3.0 (OS3.0.303.0.WOWINXM) |
+| Android version | 16 |
+| SIM | none (radio present, `gsm.sim.state` ABSENT) |
+| "Install via USB" / "USB debugging (Security settings)" | cannot be enabled: HyperOS's Security Center checks (`AdbInstallVerifyActivity`, `AdbInputApplyActivity`) require a SIM |
+| Install path used | APK pushed to Downloads, installed from File Manager |
+| "Allow restricted settings" needed | yes (sideloaded from File Manager) |
+| Service enabled via | Settings › Accessibility, or `adb shell settings put secure enabled_accessibility_services com.shubhamkr.blowup/com.shubhamkr.blowup.ShelfService` (works without Security settings; an APK update clears the setting, so re-run it after each install) |
+| adb features that still work | broadcasts, `screencap`, file read/pull, `input keyevent`, `input tap` (into third-party apps; not into Settings), `wm size`/`wm density`, `pm grant`/`revoke`, `settings put secure`, `monkey` app launch, `am start` deep links |
+
+## Reading (Accessibility tree vs screenshot)
+
+Each cell: yes / no, plus where it is. States: in stock (IS), out of stock (OOS), sponsored (AD).
+
+| Field | Blinkit | Zepto | Instamart |
+| --- | --- | --- | --- |
+| Product name | yes: `tv_name` text; card content description "<name> is available for ₹<price>, <size>" | yes (category listing): name node; card description "₹<MRP>, ₹<x> OFF, <name>, <pack>, <rating>, (<count>)" | yes (home listing): name node |
+| Pack size | yes: `tv_uom_title` | yes | yes, plus price per 100 g/ml |
+| Selling price | yes: `price` (results), `product_price` (product page) | yes ("₹ 200") | yes |
+| MRP (struck-through) | yes: `mrp` (results), `product_mrp` "MRP ₹…" (product page) | yes | yes |
+| Stock state (IS / OOS) | yes. IS: "ADD" button (`tv_title`), "Add to cart" on the product page. OOS: card description "<name> is out of stock, <size>", an "Out of stock" label and "Notify" (`tv_notify_me`). OOS items are rare in generic searches; found via a brand search. | IS yes ("ADD", "Add to Cart"); OOS not yet seen | IS yes ("add button"); OOS not yet seen |
+| Rating and count | count yes (`rating_start_view` in results, `second_tag_view` on the product page); star value **no**: drawn as icons, no number on screen or in the tree (PRD: optional) | yes: value "4.7" and count "(7k)" | yes: value "4.5" and count "2.5k" |
+| "Ad" / "Sponsored" tag | yes: a separate "Ad" node inside the card's bounds (1–5 per screen of "sunscreen" results) | not yet tested (needs search) | not yet tested (needs search) |
+
+## Driving
+
+Each cell: ok / inconclusive / error, plus the workaround and its result.
+
+| Command | Blinkit | Zepto | Instamart |
+| --- | --- | --- | --- |
+| click search bar | ok (`click "Search \""`, the rotating placeholder) | ok (`click "Search"`) | **not possible**: the header and search bar are hidden from the reader (see below); search opened with the deep link `https://www.swiggy.com/stores/instamart/search?custom_back=true&query=<keyword>` |
+| type keyword | ok; results load as you type | ok, but **guest search fails**: "Oops! Something went wrong" for every keyword, in both layouts, with real keystrokes too | n/a: **guest search asks for login** ("Log in to continue shopping") |
+| click suggestion | error when the typed text equals the suggestion (field + suggestion both match); results were already loaded by typing, or click a longer suggestion | | |
+| scroll results | ok on the results GridView, 8 screens in a row | | |
+| open product card | ok (`click "<name> is available"`) | | |
+| location: open picker, type PIN, pick suggestion, confirm, header updated | Zepto: ok as guest; Zepto rejects ACTION_CLICK on most buttons, the reader's tap fallback works. Instamart: ok as guest; its Compose buttons and rows are not marked clickable, the reader taps the matched node. Blinkit: ok **in phone layout only**. Tablet layout: picker sheet is empty (Blinkit stacks two copies of the sheet; the visible one draws nothing). Clicking the search field reports inconclusive (focus removes no text); `type` then works. | | |
+
+Instamart hides parts of its UI from the reader: the login and notification onboarding screens (`LoginActivityV2`), the home screen's header (address, search bar, banners, categories) and the search screen show only empty layout nodes, while `uiautomator` (a declared accessibility tool) sees them in full. Clearing the node cache does not change it. This fits Android 14+'s `accessibilityDataSensitive`, which hides marked views from services that are not accessibility tools. Product cards, the location search and the location confirm screen are visible. The reader is not declared an accessibility tool, deliberately: that would misrepresent it to get past a protection the app chose.
+
+Guest mode (Blinkit): location set per session works; the chosen location is not kept after a cold start (the app asks again), so a run sets it at each PIN.
+
+## Survival (3 h)
+
+| Item | Value |
+| --- | --- |
+| Settings on | Stay awake, charging, Autostart, No restrictions, locked in recents |
+| survival.sh check output | |
+
+## Decision per app
+
+| App | Read pass | Drive pass | Decision |
+| --- | --- | --- | --- |
+| Blinkit | yes (star value not exposed; optional) | yes, in phone layout | |
+| Zepto | | | |
+| Instamart | | | |
+
+## Reader fixes found during the run
+
+- `cmd.sh` pulled `dump.json` after a refused dump and exited before the screenshot (fixed b344f23).
+- Apps stack identical copies of a screen, so one button matched twice; click targets with the same bounds now count as one (ab2b37f).
+- Zepto rejects ACTION_CLICK on clickable nodes: `click` now falls back to a tap gesture at the node's centre and reports `method` (f53c878).
+- Instamart's Compose nodes are not marked clickable: `click` targets the matched node itself, tapped by gesture (f999369).
+- The heartbeat read a null `serviceInfo` right after a reinstall and crashed the service, which Android then stopped binding; the reader now clears the node cache before each read and treats a null `serviceInfo` as no targets (6e5eb14).
+- HyperOS unbound the service without destroying it after a toggle, leaving a second instance answering commands; the reader now stops on unbind too (d253317). The survival check's one-instance rule would have caught this.
+- A command that finished mid-transition saw no active window and reported inconclusive; the reader now waits for the window to settle (40704cf).
+
+## PRD edits needed
+
+- Decision table: "Expo development build (EAS), sideloaded APK" becomes "Plain Kotlin Android app, Gradle debug APK, installed from the tablet's File Manager (no SIM: adb install is blocked)".
+- Architecture: "Native module … Expo Modules API … EAS" paragraph rewritten for a single Kotlin app.
+- Accounts: "One separate account per platform" becomes "guest mode" (no account to block); F2's login checks and F3's saved named addresses drop out; F3 sets the location through the app's picker at every PIN.
+- F2: device is a Redmi Pad 2 on HyperOS 3 / Android 16 without a SIM; setup is File Manager install, Allow restricted settings, Accessibility on; the tablet runs in phone layout during a run.
+- Open questions: remove the Galaxy A71 line.
