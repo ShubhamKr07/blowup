@@ -676,7 +676,8 @@ class ShelfService : AccessibilityService() {
                 AccessibilityNodeInfo.ACTION_SET_TEXT,
                 Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, arg) })
             "click" -> target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            else -> target.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            // `scroll gesture` skips the scroll action, to test the swipe on its own (spike diagnostic).
+            else -> arg != "gesture" && target.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
         }
         var method = "action"
         // Some apps (Zepto) reject ACTION_CLICK on nodes marked clickable; a real tap still works.
