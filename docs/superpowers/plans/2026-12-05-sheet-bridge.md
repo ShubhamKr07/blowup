@@ -1064,7 +1064,7 @@ echo "run id: $RID; failures: $FAILS"
 exit $(( FAILS > 0 ))
 ```
 
-- [ ] **Step 3: Run it.** `scripts/bridge/smoke.sh all`. Expected: 15 `PASS` lines (unauthorized; setup with headers, settings 30/100, today, fixture absent; four appends with exact written counts; four resends with only skipped; invalid_rows; incomplete_run; conflict), `failures: 0`, exit 0. Whatever the result, go on to Step 4 and Step 5: cleanup is never skipped.
+- [ ] **Step 3: Run it.** `scripts/bridge/smoke.sh all`. Expected: 13 `PASS` lines (unauthorized; setup with headers, settings 30/100, today, fixture absent; four appends with exact written counts; four resends with only skipped; invalid_rows; incomplete_run; conflict), `failures: 0`, exit 0. Whatever the result, go on to Step 4 and Step 5: cleanup is never skipped.
 
 - [ ] **Step 4: Check the sheet (connector).** For the four tabs read the new rows:
   - Find the new rows by Run ID `2026-01-01 00:01`: expect 2 in Availability Log (directly after its last used row), 1 in Competitor Availability Log (row 3; firstRow is 3 for every log), 2 in Search Log, 1 in Runs; values as sent.
