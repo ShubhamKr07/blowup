@@ -14,9 +14,10 @@ All changes are made through the Google Sheets connector. The repo holds only th
 
 1. Drive copy of the sheet: "QC Shelf Audit - Multi-Region (backup 2026-12-05)". Nothing below starts before the copy exists.
 2. Prospects rows 6–11: clear the typed columns (A–M, S–AB). Keep the formula columns N–R. Clear, never delete rows: Leaderboard row N reads Prospects row N, so deleting rows would give #REF!.
-3. Availability Log: clear A3:P (all rows from 3 down). Search Log: clear A3:Q. Header array formulas (Search Log R1:U1) stay.
-4. Availability Log row 2 prices: K2 "Rs 499" → 499, L2 "Rs 699" → 699, M2 "Rs 449" → 449.
-5. Keywords, Categories, Regions & PINs, Start Here settings: unchanged except as listed in section 2.
+3. Pre-clear inventory: read every Availability Log and Search Log row from 3 down; record the row count per prospect. If any row's Prospect is not one of the 6 demo prospects (Dewdrop Botanics, Kesar & Clay, FuelRoot Nutrition, Munchwise, Tinytoes Organics, Pawsome Pantry), stop and ask before clearing anything.
+4. Availability Log: clear A3:P (all rows from 3 down). Search Log: clear A3:Q. Header array formulas (Search Log R1:U1) stay. Afterwards confirm both logs hold only row 2 below the header.
+5. Availability Log row 2 prices: K2 "Rs 499" → 499, L2 "Rs 699" → 699, M2 "Rs 449" → 449.
+6. Keywords, Categories, Regions & PINs, Start Here settings: unchanged except as listed in section 2.
 
 ## 2. New structure
 
@@ -38,7 +39,7 @@ All new columns go after the last existing column, so no current formula referen
 
 New tabs:
 
-- **Runs**: A Run ID, B Prospects (names joined by "; "), C Region, D Planned checks, E Done, F Failed, G Status (Complete / Partial), H Run date (auto, header array: `DATEVALUE(LEFT(A,10))`). One row appended per finished run.
+- **Runs**: A Run ID, B Prospects (names joined by "; "), C Region, D Planned checks, E Done, F Failed, G Status (Complete / Partial, written by the app), H Run date (auto, header array: `DATEVALUE(LEFT(A,10))`), I Status (auto): "Duplicate" when the Run ID appears more than once on Runs, else "Complete" when Done + Failed = Planned, else "Partial"; J Check (auto): "Mismatch" when G differs from I, else blank. One row appended per finished run. The bridge skips a Runs row whose Run ID is already on Runs (same idempotency as Check keys). Failed checks do not stop a run being Complete (PRD: failed checks are left out of its scores, not counted as gaps).
 - **Competitor Availability Log**: A–P with the Availability Log's exact headers (Hero SKU holds the competitor SKU), Q Competitor brand, R Run ID, S Check key. Not scored yet.
 
 Formats and rules:
@@ -49,7 +50,7 @@ Formats and rules:
 
 Start Here:
 
-- Two new settings below the last existing setting, each with a named range: "Averaging window (days)" = 30 (`WINDOW`), "Daily cap per platform account (checks)" = 100 (`DAILY_CAP`).
+- Two new settings below the last existing setting, each with a named range: "Averaging window (days)" = 30 (`WINDOW`), "Daily cap per platform account (checks)" = 100 (`DAILY_CAP`). The sheet only stores DAILY_CAP; the app reads it and enforces it (milestone 3). Its note and Data Dictionary row say "Read by the app; the sheet does not enforce it."
 - A15 → "Availability Log, columns A-P"; A16 → "Search Log, columns A-Q". B15/B16 gain: "Then Run ID and Check key in the columns after the last existing one (Availability Log Q–R, Search Log V–W)."
 
 Data Dictionary: one row per new column, tab and setting, in the existing format (Tab, Column, Field, Filled by, Format, Meaning, Source).
@@ -58,10 +59,10 @@ Data Dictionary: one row per new column, tab and setting, in the existing format
 
 ### Helper columns (each log)
 
-- **Run status (auto)**: header array; for each row with a Run ID, the Status from Runs (lookup by Run ID); "No run row" when absent (a run still in progress, or a manual row without a Runs row). Blank when Run ID is blank.
+- **Run status (auto)**: header array; for each row with a Run ID, Runs I (the derived status, not the app-written G; lookup by Run ID); "No run row" when absent (a run still in progress, or a manual row without a Runs row). Blank when Run ID is blank.
 - **In average (auto)**: header array (MAP/LAMBDA); "Y" when all hold, else "N" (blank when Run ID is blank):
-  - Run status = "Complete";
-  - run date (`DATEVALUE(LEFT(Run ID,10))`) ≥ anchor − `WINDOW`, where anchor = latest Run date on Runs with Status "Complete", Region = this row's Region, and this row's Prospect among Runs B (match on `"; "&B&"; "` containing `"; "&Prospect&"; "`).
+  - Run status = "Complete" (so Partial, Duplicate and missing runs never count);
+  - run date (`DATEVALUE(LEFT(Run ID,10))`) ≥ anchor − `WINDOW`, where anchor = latest Run date on Runs with derived Status (I) "Complete", Region = this row's Region, and this row's Prospect among Runs B (match on `"; "&B&"; "` containing `"; "&Prospect&"; "`).
   - ponytail: one Runs scan per log row; fine for pilot sizes, move anchor to a per-prospect/region table if the logs get slow.
 
 Effects: the window ends at each prospect-and-region's latest Complete run, so a prospect with no recent run keeps its last average; Partial and unfinished runs never count; rows without a Run ID (the row 2 examples, manual rows without a Runs row) never count.
@@ -127,15 +128,22 @@ Pass check:
 2. Set the fixture's Status to blank: Leaderboard shows it with opportunity 31 (Delhi NCR), 4 and the Bengaluru stale text (Bengaluru), 22 (All). Restore Status "Test fixture": the row disappears.
 3. Leaderboard shows no GlowLab row and no demo prospects; Search Log R–U still compute for the fixture rows.
 4. The bridge's header check strings (section 2 headers) match the sheet exactly.
+5. Runs guards: temporarily add a copy of the 2026-11-20 Runs row: both show "Duplicate" and the Delhi NCR average drops to the 1 Dec run alone (score 14). Temporarily set the 1 Dec row's Done to 3 while G says Complete: I shows "Partial", J shows "Mismatch", and the Delhi average becomes the 20 Nov run alone (48). Remove or undo both, and the values in the table above come back.
 
-## 5. Out of scope
+## 5. Codex adversarial review (2026-12-05)
+
+Four findings, all addressed above: derived run status with a mismatch flag (Codex's "reject Complete when Failed > 0" not taken: it contradicts the PRD); Run ID duplicates flagged and kept out of the average, bridge skips repeat Runs rows (a UUID not taken: one tablet, one run at a time, start time to the minute); pre-clear inventory before the log clear; DAILY_CAP marked as app-enforced.
+
+## 6. Out of scope
 
 Competitor Availability Log scoring and a side-by-side on-shelf row (later), Instamart changes, the Expo architecture diagram, any app or bridge code.
 
-## 6. PRD suggestions (Claude Docs, as suggestions)
+## 7. PRD suggestions (Claude Docs, as suggestions)
 
 - Replace "each run weighted equally" with: the checks of every Complete run in the window are pooled, so runs weigh by check count.
 - Window: the 30 days ending at the prospect-and-region's latest Complete run; stale when that run is older than 30 days.
 - Manual rows count only with a Run ID and a Runs row.
 - Prospects carries a permanent "Test fixture" prospect, hidden from the Leaderboard.
 - Check key separator is "|".
+- The sheet works out run status from Planned, Done and Failed (Complete when Done + Failed = Planned) and flags duplicate Run IDs; the bridge skips a Runs row whose Run ID already exists.
+- DAILY_CAP is read and enforced by the app; the sheet only stores it.
