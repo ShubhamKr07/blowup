@@ -21,7 +21,7 @@
 - Row 2 of each log and Prospects row 5 (GlowLab examples) stay.
 - Fixture prospect name, exactly: `Test: Fixture Co (fictional)`. Status exactly: `Test fixture`.
 - Run ID format `YYYY-MM-DD HH:MM`, stored as text. Check key = Run ID, platform, PIN, item, prospect joined with `|`.
-- Named ranges added by this plan: `WINDOW`, `DAILY_CAP`, `AV_RUN`, `AV_IN`, `SL_RUN`, `SL_IN`, `RUNSEL`, `AVGSEL`.
+- Named ranges added by this plan: `WINDOW`, `DAILY_CAP`, `RUNSEL`, `AVGSEL` (single cells only). Log columns are referenced as whole columns (`'Availability Log'!$Q:$Q`, `$T:$T`; `'Search Log'!$V:$V`, `$Y:$Y`), never as named ranges: a named range set through the Sheets API is fixed to the grid's row count when it is set and does not grow when the app appends rows, so rows past it would silently drop out of every score.
 - LAMBDA parameter names must not look like cell references or be `r`/`c`: use the names given in this plan.
 - No step may "fix" an expected value to match the sheet. If a check fails, stop and report the cell, the expected value and the actual value.
 - Every task ends by appending one line to `.superpowers/sdd/progress.md` (git-ignored ledger): `M2 Task N: complete (<one-line result>)`.
@@ -91,7 +91,7 @@
 **Files:** none in the repo. Sheet: Start Here, Prospects, Availability Log, Search Log, new Runs tab, new Competitor Availability Log tab.
 
 **Interfaces:**
-- Produces: named ranges `WINDOW` ('Start Here'!B61), `DAILY_CAP` ('Start Here'!B62), `AV_RUN` ('Availability Log'!Q:Q), `AV_IN` ('Availability Log'!T:T), `SL_RUN` ('Search Log'!V:V), `SL_IN` ('Search Log'!Y:Y); tabs `Runs` and `Competitor Availability Log` with ids `RUNS_ID`, `CAL_ID` (from the addSheet reply).
+- Produces: named ranges `WINDOW` ('Start Here'!B61), `DAILY_CAP` ('Start Here'!B62); tabs `Runs` and `Competitor Availability Log` with ids `RUNS_ID`, `CAL_ID` (from the addSheet reply).
 
 - [ ] **Step 1: Start Here settings.** `update_values` range `'Start Here'!A60:C62`:
   ```json
@@ -113,15 +113,10 @@
    {"repeatCell":{"range":{"sheetId":1879325327,"startRowIndex":1,"endRowIndex":5000,"startColumnIndex":16,"endColumnIndex":17},"cell":{"userEnteredFormat":{"numberFormat":{"type":"TEXT"}}},"fields":"userEnteredFormat.numberFormat"}},
    {"repeatCell":{"range":{"sheetId":682444334,"startRowIndex":1,"endRowIndex":5000,"startColumnIndex":21,"endColumnIndex":22},"cell":{"userEnteredFormat":{"numberFormat":{"type":"TEXT"}}},"fields":"userEnteredFormat.numberFormat"}},
    {"addNamedRange":{"namedRange":{"name":"WINDOW","range":{"sheetId":2130157984,"startRowIndex":60,"endRowIndex":61,"startColumnIndex":1,"endColumnIndex":2}}}},
-   {"addNamedRange":{"namedRange":{"name":"DAILY_CAP","range":{"sheetId":2130157984,"startRowIndex":61,"endRowIndex":62,"startColumnIndex":1,"endColumnIndex":2}}}},
-   {"addNamedRange":{"namedRange":{"name":"AV_RUN","range":{"sheetId":1879325327,"startColumnIndex":16,"endColumnIndex":17}}}},
-   {"addNamedRange":{"namedRange":{"name":"AV_IN","range":{"sheetId":1879325327,"startColumnIndex":19,"endColumnIndex":20}}}},
-   {"addNamedRange":{"namedRange":{"name":"SL_RUN","range":{"sheetId":682444334,"startColumnIndex":21,"endColumnIndex":22}}}},
-   {"addNamedRange":{"namedRange":{"name":"SL_IN","range":{"sheetId":682444334,"startColumnIndex":24,"endColumnIndex":25}}}}
+   {"addNamedRange":{"namedRange":{"name":"DAILY_CAP","range":{"sheetId":2130157984,"startRowIndex":61,"endRowIndex":62,"startColumnIndex":1,"endColumnIndex":2}}}}
   ]
   ```
   Expected: success; the reply carries the two new sheetIds. Record them as `RUNS_ID` and `CAL_ID`.
-  If Sheets rejects a named range without row bounds, use `"startRowIndex":0,"endRowIndex":<the tab's rowCount>` for the four column ranges.
 
 - [ ] **Step 4: Text format for the new tabs' Run ID columns.** `update_spreadsheet`:
   ```json
@@ -269,21 +264,21 @@
 **Files:** none in the repo (uses `scripts/sheet/check_criteria.py`). Sheet: Leaderboard.
 
 **Interfaces:**
-- Consumes: `AV_IN`, `SL_IN`, Runs H–I, `WINDOW`, Prospects S.
+- Consumes: Availability Log T, Search Log Y, Runs H–I, `WINDOW`, Prospects S.
 - Produces: every Leaderboard log formula filtered by `In average = "Y"`; AN `Last complete audit`; AO `Freshness`; fixture hidden.
 
 - [ ] **Step 1: Prove the replacement syntax on one cell.** `update_spreadsheet`:
   ```json
-  [{"findReplace":{"find":"('Availability Log'!\\$G:\\$G,(\"[^\"]*\"|\\$?[A-Z]+\\$?[0-9]+))","replacement":"$1,AV_IN,\"Y\"","range":{"sheetId":1543502750,"startRowIndex":5,"endRowIndex":6,"startColumnIndex":7,"endColumnIndex":8},"searchByRegex":true,"includeFormulas":true,"matchCase":true}}]
+  [{"findReplace":{"find":"('Availability Log'!\\$G:\\$G,(\"[^\"]*\"|\\$?[A-Z]+\\$?[0-9]+))","replacement":"$1,'Availability Log'!$T:$T,\"Y\"","range":{"sheetId":1543502750,"startRowIndex":5,"endRowIndex":6,"startColumnIndex":7,"endColumnIndex":8},"searchByRegex":true,"includeFormulas":true,"matchCase":true}}]
   ```
-  Read the H6 formula back (get_spreadsheet, fields userEnteredValue). Expected: both COUNTIFS now read `…'Availability Log'!$G:$G,"*",AV_IN,"Y",'Availability Log'!$I:$I,…`. If H6 instead contains a literal `$1`, restore H6 from row 7's formula with the row number changed (`update_formulas`) and use the fallback in Step 2b.
+  Read the H6 formula back (get_spreadsheet, fields userEnteredValue). Expected: both COUNTIFS now read `…'Availability Log'!$G:$G,"*",'Availability Log'!$T:$T,"Y",'Availability Log'!$I:$I,…`. If H6 instead contains a literal `$1`, restore H6 from row 7's formula with the row number changed (`update_formulas`) and use the fallback in Step 2b. If Sheets rejects the request, or H6 reads with the `$` of `$T:$T` missing or mangled, restore H6 the same way and retry Step 1 with every literal `$` in the replacement escaped as `\$` (`$1,'Availability Log'!\$T:\$T,"Y"`); if that works, escape the literal `$` signs the same way in Step 2a and in Task 7 Step 2 (never the `$1`/`$3` group references).
 
 - [ ] **Step 2a: Replace across the tab.** `update_spreadsheet` with two requests, scope `"sheetId":1543502750`. The `find`/`replacement` strings below are the raw regex text; JSON-escape them (`\` → `\\`, `"` → `\"`) as in Step 1. Any Platform pair not followed by another range of the same log is left untouched by this guard, and the Step 3 checker will list it:
-  - Availability: the same `find` as Step 1 but with a negative guard so H6 is not done twice: `find` = `('Availability Log'!\$G:\$G,("[^"]*"|\$?[A-Z]+\$?[0-9]+))(,'Availability Log'!)` and `replacement` = `$1,AV_IN,"Y"$3`. (Every Platform pair on this tab is followed by another `'Availability Log'!` range or by `AV_IN` already; the trailing group skips the already-done ones.)
-  - Search: `find` = `('Search Log'!\$G:\$G,("[^"]*"|\$?[A-Z]+\$?[0-9]+))(,'Search Log'!)`, `replacement` = `$1,SL_IN,"Y"$3`.
+  - Availability: the same `find` as Step 1 but with a negative guard so H6 is not done twice: `find` = `('Availability Log'!\$G:\$G,("[^"]*"|\$?[A-Z]+\$?[0-9]+))(,'Availability Log'!\$[A-P])` and `replacement` = `$1,'Availability Log'!$T:$T,"Y"$3`. (Every Platform pair on this tab is followed by another `'Availability Log'!` range in columns A–P, or, in H6 after Step 1, by `$T:$T`; the trailing group's `[A-P]` skips the already-done ones. Sheets regex has no lookahead.)
+  - Search: `find` = `('Search Log'!\$G:\$G,("[^"]*"|\$?[A-Z]+\$?[0-9]+))(,'Search Log'!\$[A-U])`, `replacement` = `$1,'Search Log'!$Y:$Y,"Y"$3`.
   All with `searchByRegex:true, includeFormulas:true, matchCase:true`.
 
-- [ ] **Step 2b (fallback only if Step 1 showed a literal `$1`):** fetch `Leaderboard!A6:AM6` formulas, apply in Python `re.sub(r"('Availability Log'!\$G:\$G,(?:\"[^\"]*\"|\$?[A-Z]+\$?[0-9]+))", r'\1,AV_IN,"Y"', f)` and the Search equivalent with `SL_IN`, write row 6 back with `update_formulas`, then copy row 6 to rows 7–55 with `{"copyPaste":{"source":{"sheetId":1543502750,"startRowIndex":5,"endRowIndex":6,"startColumnIndex":0,"endColumnIndex":39},"destination":{"sheetId":1543502750,"startRowIndex":6,"endRowIndex":55,"startColumnIndex":0,"endColumnIndex":39},"pasteType":"PASTE_FORMULA"}}` (rows 7–55 were verified to follow row 6 exactly).
+- [ ] **Step 2b (fallback only if Step 1 showed a literal `$1`):** fetch `Leaderboard!A6:AM6` formulas, apply in Python `re.sub(r"('Availability Log'!\$G:\$G,(?:\"[^\"]*\"|\$?[A-Z]+\$?[0-9]+))", r"\1,'Availability Log'!$T:$T,\"Y\"", f)` and the Search equivalent with `'Search Log'!$Y:$Y`, write row 6 back with `update_formulas`, then copy row 6 to rows 7–55 with `{"copyPaste":{"source":{"sheetId":1543502750,"startRowIndex":5,"endRowIndex":6,"startColumnIndex":0,"endColumnIndex":39},"destination":{"sheetId":1543502750,"startRowIndex":6,"endRowIndex":55,"startColumnIndex":0,"endColumnIndex":39},"pasteType":"PASTE_FORMULA"}}` (rows 7–55 were verified to follow row 6 exactly).
 
 - [ ] **Step 3: Run the checker.** Fetch formulas for `Leaderboard!A6:AM55` into the saved-file path, then:
   `python3 scripts/sheet/check_criteria.py <path> Leaderboard leaderboard`
@@ -317,7 +312,7 @@
 **Files:** none in the repo (uses `scripts/sheet/check_criteria.py`). Sheet: Scorecard.
 
 **Interfaces:**
-- Consumes: `AV_RUN`, `AV_IN`, `SL_RUN`, `SL_IN`, Runs, `WINDOW`.
+- Consumes: Availability Log Q and T, Search Log V and Y, Runs, `WINDOW`.
 - Produces: named ranges `RUNSEL` (Scorecard!AI2), `AVGSEL` (Scorecard!AI3); row 5 picker; all Scorecard log formulas switchable.
 
 - [ ] **Step 1: Helper cells.** `update_values` `Scorecard!A5` → `[["Run"]]`, `Scorecard!C5` → `[["Run status"]]`, `Scorecard!AI1` → `[["Run criteria (helper)"]]`.
@@ -338,8 +333,8 @@
   ```
 
 - [ ] **Step 2: Replace across the tab.** `update_spreadsheet`, scope `"sheetId":2040237286`, `searchByRegex:true, includeFormulas:true, matchCase:true`:
-  - `find` `('Availability Log'!\$G:\$G,("[^"]*"|\$?[A-Z]+\$?[0-9]+))(,'Availability Log'!)`, `replacement` `$1,AV_RUN,RUNSEL,AV_IN,AVGSEL$3`
-  - `find` `('Search Log'!\$G:\$G,("[^"]*"|\$?[A-Z]+\$?[0-9]+))(,'Search Log'!)`, `replacement` `$1,SL_RUN,RUNSEL,SL_IN,AVGSEL$3`
+  - `find` `('Availability Log'!\$G:\$G,("[^"]*"|\$?[A-Z]+\$?[0-9]+))(,'Availability Log'!\$[A-P])`, `replacement` `$1,'Availability Log'!$Q:$Q,RUNSEL,'Availability Log'!$T:$T,AVGSEL$3`
+  - `find` `('Search Log'!\$G:\$G,("[^"]*"|\$?[A-Z]+\$?[0-9]+))(,'Search Log'!\$[A-U])`, `replacement` `$1,'Search Log'!$V:$V,RUNSEL,'Search Log'!$Y:$Y,AVGSEL$3`
   (If Task 6 needed the fallback, use the same Python `re.sub` per cell here, with these suffixes, over rows 39, 43–45 and 49–62.)
 
 - [ ] **Step 3: Run the checker.** Fetch formulas for `Scorecard!A1:AJ80`, then `python3 scripts/sheet/check_criteria.py <path> Scorecard scorecard`. Expected: `Scorecard: 342 cells with log aggregates, 0 wrong`, exit 0. (Before: 612 wrong calls.)
@@ -395,14 +390,14 @@
   [["Runs and averaging (milestone 2)","","","","","",""],
    ["Start Here","B61 (WINDOW)","Averaging window (days)","Setting","Whole number, default 30","Scores pool the checks of every Complete run in the WINDOW days ending at each prospect and region's latest Complete run.","Agency judgment"],
    ["Start Here","B62 (DAILY_CAP)","Daily cap per platform account (checks)","Setting","Whole number, default 100","Read by the app; the sheet does not enforce it.","Account-safety limit for the audit accounts"],
-   ["Availability Log","Q (AV_RUN)","Run ID","App","Text YYYY-MM-DD HH:MM","Start date and time of the run that wrote the row; shared by every prospect in a run, kept across resumes.","Tablet app"],
+   ["Availability Log","Q","Run ID","App","Text YYYY-MM-DD HH:MM","Start date and time of the run that wrote the row; shared by every prospect in a run, kept across resumes.","Tablet app"],
    ["Availability Log","R","Check key","App","Text","Run ID|platform|PIN|SKU|prospect. The bridge skips a row whose key is already in the log.","Tablet app"],
    ["Availability Log","S","Run status (auto)","Formula","Complete / Partial / Duplicate / Invalid / No run row","The run's status from Runs › Status (auto).","Calculated from Runs A, I"],
-   ["Availability Log","T (AV_IN)","In average (auto)","Formula","Y / N","Y when the run is Complete and started within WINDOW days of the latest Complete run for this prospect and region.","Calculated from this tab C, D, Q, S; Runs B, C, H, I; WINDOW"],
-   ["Search Log","V (SL_RUN)","Run ID","App","Text YYYY-MM-DD HH:MM","As Availability Log Q.","Tablet app"],
+   ["Availability Log","T","In average (auto)","Formula","Y / N","Y when the run is Complete and started within WINDOW days of the latest Complete run for this prospect and region.","Calculated from this tab C, D, Q, S; Runs B, C, H, I; WINDOW"],
+   ["Search Log","V","Run ID","App","Text YYYY-MM-DD HH:MM","As Availability Log Q.","Tablet app"],
    ["Search Log","W","Check key","App","Text","Run ID|platform|PIN|keyword|prospect.","Tablet app"],
    ["Search Log","X","Run status (auto)","Formula","As Availability Log S","As Availability Log S.","Calculated from Runs A, I"],
-   ["Search Log","Y (SL_IN)","In average (auto)","Formula","Y / N","As Availability Log T.","Calculated from this tab C, D, V, X; Runs; WINDOW"],
+   ["Search Log","Y","In average (auto)","Formula","Y / N","As Availability Log T.","Calculated from this tab C, D, V, X; Runs; WINDOW"],
    ["Runs","A","Run ID","App","Text YYYY-MM-DD HH:MM","One row per finished run. The bridge skips a row whose Run ID is already here.","Tablet app"],
    ["Runs","B","Prospects","App","Names separated by '; '","Every prospect the run covered, spelled as on Prospects.","Tablet app"],
    ["Runs","C","Region","App","Region name","The run's region, spelled as on Regions & PINs.","Tablet app"],

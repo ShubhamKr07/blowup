@@ -21,9 +21,10 @@ PLATFORM = {
     "Search Log": r"'Search Log'!\$G:\$G,(?:\"[^\"]*\"|\$?[A-Z]+\$?[0-9]+)",
 }
 SUFFIX = {
-    "leaderboard": {"Availability Log": ',AV_IN,"Y"', "Search Log": ',SL_IN,"Y"'},
-    "scorecard": {"Availability Log": ",AV_RUN,RUNSEL,AV_IN,AVGSEL",
-                  "Search Log": ",SL_RUN,RUNSEL,SL_IN,AVGSEL"},
+    "leaderboard": {"Availability Log": ",'Availability Log'!$T:$T,\"Y\"",
+                    "Search Log": ",'Search Log'!$Y:$Y,\"Y\""},
+    "scorecard": {"Availability Log": ",'Availability Log'!$Q:$Q,RUNSEL,'Availability Log'!$T:$T,AVGSEL",
+                  "Search Log": ",'Search Log'!$V:$V,RUNSEL,'Search Log'!$Y:$Y,AVGSEL"},
 }
 
 
@@ -85,18 +86,18 @@ def formulas_of(dump, title):
 
 
 def selftest():
-    ok = "=COUNTIFS('Availability Log'!$C:$C,$B6,'Availability Log'!$G:$G,\"*\",AV_IN,\"Y\",'Availability Log'!$I:$I,\"Y\")"
+    ok = "=COUNTIFS('Availability Log'!$C:$C,$B6,'Availability Log'!$G:$G,\"*\",'Availability Log'!$T:$T,\"Y\",'Availability Log'!$I:$I,\"Y\")"
     missing = "=COUNTIFS('Search Log'!$C:$C,$B6,'Search Log'!$G:$G,\"*\",'Search Log'!$H:$H,\"Generic\")"
-    doubled = "=COUNTIFS('Availability Log'!$G:$G,$A43,AV_IN,\"Y\",AV_IN,\"Y\")"
-    no_platform = "=COUNTIFS('Availability Log'!$C:$C,$B6,AV_IN,\"Y\")"
-    bounded = "=COUNTIFS('Availability Log'!$G$2:$G$5000,\"*\",AV_IN,\"Y\")"
+    doubled = "=COUNTIFS('Availability Log'!$G:$G,$A43,'Availability Log'!$T:$T,\"Y\",'Availability Log'!$T:$T,\"Y\")"
+    no_platform = "=COUNTIFS('Availability Log'!$C:$C,$B6,'Availability Log'!$T:$T,\"Y\")"
+    bounded = "=COUNTIFS('Availability Log'!$G$2:$G$5000,\"*\",'Availability Log'!$T:$T,\"Y\")"
     half = ok + "+COUNTIFS('Availability Log'!$C:$C,$B6,'Availability Log'!$G:$G,\"*\")"
     res = dict(bad_cells({"A1": ok, "A2": missing, "A3": doubled, "A4": no_platform,
                           "A5": bounded, "A6": half}, "leaderboard"))
     assert "A1" not in res, res
     for a in ("A2", "A3", "A4", "A5", "A6"):
         assert a in res, (a, res)
-    sc = "=SUMIFS('Search Log'!$R:$R,'Search Log'!$G:$G,$A43,SL_RUN,RUNSEL,SL_IN,AVGSEL)"
+    sc = "=SUMIFS('Search Log'!$R:$R,'Search Log'!$G:$G,$A43,'Search Log'!$V:$V,RUNSEL,'Search Log'!$Y:$Y,AVGSEL)"
     assert bad_cells({"B43": sc}, "scorecard") == []
     print("selftest ok")
 
