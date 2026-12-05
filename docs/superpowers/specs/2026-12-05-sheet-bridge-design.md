@@ -57,7 +57,7 @@ Steps, inside a script lock:
 3. Drop rows whose key is already in the tab's key column, and repeats within the batch (first one kept). For Runs, a repeated Run ID whose existing row differs in B:G returns `conflict` instead of a silent skip.
 4. Log tabs: refuse with `over_cap` if today's rows for a platform (all three logs, Run ID date in Asia/Kolkata) plus the new rows for it would exceed DAILY_CAP. The app plans runs within the cap (PRD F1), so a legitimate run never hits this; it contains a leaked secret.
 5. Runs: refuse with `incomplete_run` unless the three logs together already hold at least Done rows carrying that Run ID. The app sends the Runs row last, after every check of the run is confirmed; this check makes the order binding, so a Runs row (which is what makes rows count) can never precede its log rows.
-6. Target rows start after the last row with a value in any writable column of the tab (not only column A), and never above row 3 (row 2 is the example row). If the grid is too short, add rows first. Immediately before writing, re-read the target rows' writable cells; if any is non-empty, return `target_not_empty` and write nothing.
+6. Target rows start after the last row with a value in any writable column of the tab (not only column A), and never above row 3 on the logs (row 2 is the example row) or row 2 on Runs (no example row). If the grid is too short, add rows first. Immediately before writing, re-read the target rows' writable cells; if any is non-empty, return `target_not_empty` and write nothing.
 7. Write the remaining rows with one `values.batchUpdate`, RAW.
 6. Return `{"ok": true, "written": [keys], "skipped": [keys]}`. The app marks a check synced only when its key appears in either list.
 
@@ -73,9 +73,9 @@ All log tabs:
 - Prices (Selling price, MRP, Competitor comparable price) are numbers ≥ 0 or empty, never text such as "Rs 499"; Selling price ≤ MRP when both are given.
 - Availability Log: Hero SKU is one of the prospect's Hero SKU 1–5. Competitor Availability Log: Hero SKU is one of the prospect's Competitor SKU 1–5, and Competitor brand is one of its Competitors 1–3. Listed = N requires In stock and prices empty; Listed = Y requires In stock Y or N.
 - Rating, when given, is between 0 and 5; Rating count is a whole number ≥ 0.
-- Timestamp matches `YYYY-MM-DD HH:MM:SS`.
+- Timestamp matches `YYYY-MM-DD HH:MM` with optional `:SS` (the sheet's own rows use minutes); Source is `App`.
 
-Search Log in addition: Total sponsored slots is a whole number ≥ 0 (0 when none); rank and slot columns are whole numbers ≥ 0 or empty, rank ≥ 1, prospect sponsored slots ≤ total sponsored slots; Search type and Search volume tier are values the sheet's own rows use (exact lists read from the sheet during implementation and written into `Lib.js`); a generic search's Keyword is a Keywords row for the prospect's category, an own-brand search's Keyword is the prospect's Brand, a competitor-brand search's Keyword is one of its Competitors 1–3.
+Search Log in addition: Total sponsored slots is a whole number ≥ 0 (0 when none); rank and slot columns are whole numbers ≥ 0 or empty, rank ≥ 1, prospect sponsored slots ≤ total sponsored slots; Search type and Search volume tier are values the sheet's own rows use (exact lists read from the sheet during implementation and written into `Lib.js`); a generic search's Keyword is a Keywords row for the prospect's category, own-brand and competitor-brand searches need a non-empty Keyword only (the search term is a short brand name such as `fixture co`, not the Brand cell, so it cannot be matched exactly).
 
 Runs: Prospects (B) are Brands joined with `; `, each existing on Prospects and none containing `;`, `*`, `?` or `~`; Region exists; Planned, Done, Failed are whole numbers with Planned > 0 and Done + Failed ≤ Planned; Status (G) is `Complete` when Done + Failed = Planned, else `Partial`, and must agree.
 
@@ -102,7 +102,7 @@ New folder `bridge/`:
 
 ## 5. Tests
 
-Unit (Node, `node --test bridge/test`):
+Unit (Node, `node --test bridge/test/lib.test.js`):
 
 - a valid row of each tab passes;
 - each rule rejects with its reason (width, Run ID format and impossible date, Check key mismatch, unknown prospect/region/platform, prospect not audited in that region, PIN not in the region, SKU or keyword not the prospect's, Listed/In stock combination, negative or out-of-range numbers, sponsored > total, Y/N, text price, timestamp, Runs status disagreeing with counters, prospect name with a banned character);
