@@ -250,3 +250,17 @@ test("brand searches: a Keywords row of that type, or part of the brand or compe
   assert.match(s("Competitor brand", "fixture co"), /not an active competitor brand keyword/);
   assert.match(s("Competitor brand", "fixture serum"), /not an active competitor brand keyword/);
 });
+
+test("a | in the prospect or item is refused (it separates Check key parts)", () => {
+  const c = ctx();
+  c.prospects[FIX].heroSkus.push("Odd|SKU");
+  const row = avRow({ 7: "Odd|SKU", 17: key("Blinkit", "110017", "Odd|SKU") });
+  assert.match(L.validateRow("Availability Log", row, c).join(" | "), /must not contain \|/);
+});
+
+test("planAppend: the same Run ID twice in one request with different values conflicts", () => {
+  let r = plan({ tab: "Runs", rows: [runRow(), runRow({ 4: 4 })], runLogCounts: { [RID]: 5 } });
+  assert.equal(r.error, "conflict"); assert.equal(r.details.runId, RID);
+  r = plan({ tab: "Runs", rows: [runRow(), runRow()], runLogCounts: { [RID]: 5 } });
+  assert.deepEqual(r.written, [RID]); assert.deepEqual(r.skipped, [RID]);
+});

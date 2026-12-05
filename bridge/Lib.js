@@ -156,6 +156,7 @@ function validateRow(tab, row, ctx) {
   if (!LIB_TS_RE.test(String(row[0]))) why.push("Timestamp must be YYYY-MM-DD HH:MM[:SS]");
   if (row[1] !== "App") why.push("Source must be App");
   var p = checkPlace(row, ctx, why);
+  if (/\|/.test(String(row[2]) + String(row[t.itemIdx]))) why.push("Prospect and " + t.headers[t.itemIdx] + " must not contain |");
   var expectedKey = [row[t.runIdx], row[6], row[5], row[t.itemIdx], row[2]].join("|");
   if (row[t.keyIdx] !== expectedKey) why.push("Check key must be " + expectedKey);
   if (tab === "Search Log") validateSearch(row, ctx, p, why);
@@ -264,11 +265,12 @@ function planAppend(p) {
   for (var i = 0; i < p.rows.length; i++) {
     var r = p.rows[i], k = String(r[t.keyIdx]);
     if (existing[k] || seen[k]) {
-      if (p.tab === "Runs" && p.existingRuns[k] && !sameRun(p.existingRuns[k], r)) return fail("conflict", { runId: k });
+      var prior = p.existingRuns[k] || (seen[k] && seen[k].slice(1, 7));
+      if (p.tab === "Runs" && prior && !sameRun(prior, r)) return fail("conflict", { runId: k });
       skipped.push(k);
       continue;
     }
-    seen[k] = true; write.push(r); written.push(k);
+    seen[k] = r; write.push(r); written.push(k);
   }
 
   if (p.tab === "Runs") {

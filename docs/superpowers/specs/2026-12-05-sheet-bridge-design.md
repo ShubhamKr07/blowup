@@ -146,3 +146,9 @@ Fill-serves and step-1 operations; updating Runs rows; a delete operation; rate 
 | High: static full-write secret | Rejected relay/device-bound credentials as overkill for one owner and one tablet; the secret is not in the APK (Codex assumed it was). Added server-side DAILY_CAP enforcement (`over_cap`) as containment. |
 | High: lock does not cover external writers | Fixed: last row across all writable columns, re-check of target rows before writing (`target_not_empty`), and an operating rule (section 7). Sheet protection rejected as overkill. |
 | Medium: header check does not prove schema | Fixed: named ranges, setting values and formula header cells checked (`schema_broken`). |
+
+Final branch review (Codex, 2026-12-06):
+- Fixed: append checks the headers and schema of every tab, because the counts read all three logs by column position.
+- Fixed: `|` is refused in Prospect and item, because it separates the Check key parts.
+- Fixed: a repeated Run ID inside one Runs request with different values returns `conflict`.
+- Kept as a known limit (section 7): a hand edit landing between the re-check and the write. Apps Script has no atomic conditional write, and a protected range would lock the owner out too.

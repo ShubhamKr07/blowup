@@ -124,7 +124,7 @@ function appendOp(tab, rows) {
   if (!lock.tryLock(30000)) return { ok: false, error: "busy" };
   try {
     var ss = SpreadsheetApp.getActive();
-    var bad = schemaProblems(ss, [tab, "Prospects", "Keywords", "Regions & PINs"]);
+    var bad = schemaProblems(ss, ALL_TABS); // all logs too: countLogs reads every log by column position
     if (bad) return bad;
     var t = LIB_TABS[tab], sh = sheetOf(ss, tab);
     var c = readContextRows(ss);
