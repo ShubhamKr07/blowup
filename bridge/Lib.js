@@ -94,7 +94,138 @@ function isRunId(s) {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
 }
 
+var LIB_PLATFORMS = ["Blinkit", "Zepto"];
+var LIB_SEARCH_TYPES = ["Generic", "Own brand", "Competitor brand"];
+var LIB_TIERS = ["", "High", "Medium", "Low"];
+var LIB_TS_RE = /^\d{4}-\d{2}-\d{2} ([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
+var LIB_BANNED = /[;*?~]/;
+
+function buildContext(prospectRows, regionRows, keywordRows) {
+  var ctx = { prospects: {}, regions: {}, keywords: [] };
+  prospectRows.forEach(function (r) {
+    if (!r[0]) return;
+    ctx.prospects[r[0]] = {
+      category: r[1], status: r[18],
+      regions: String(r[2]).split(";").map(function (s) { return s.trim(); }).filter(Boolean),
+      competitors: r.slice(19, 22).filter(Boolean),
+      heroSkus: r.slice(22, 27).filter(Boolean),
+      competitorSkus: r.slice(28, 33).filter(Boolean)
+    };
+  });
+  regionRows.forEach(function (r) {
+    if (!r[0] || !r[3]) return;
+    (ctx.regions[r[0]] = ctx.regions[r[0]] || {})[String(r[3])] = r[1];
+  });
+  keywordRows.forEach(function (r) {
+    if (!r[1]) return;
+    ctx.keywords.push({ category: r[0], keyword: r[1], type: r[2], prospect: r[3], active: r[4] });
+  });
+  return ctx;
+}
+
+function isInt(v, min) { return typeof v === "number" && Number.isInteger(v) && v >= min; }
+function isNum(v, min, max) { return typeof v === "number" && isFinite(v) && v >= min && (max === undefined || v <= max); }
+function blank(v) { return v === ""; }
+function yn(v, allowBlank) { return v === "Y" || v === "N" || (allowBlank && v === ""); }
+
+function checkPlace(row, ctx, why) {
+  var p = ctx.prospects[row[2]];
+  if (!p) { why.push("unknown prospect " + row[2]); return null; }
+  var region = ctx.regions[row[3]];
+  if (!region) { why.push("unknown region " + row[3]); return p; }
+  if (p.regions.indexOf(row[3]) < 0) why.push(row[2] + " is not audited in " + row[3]);
+  if (typeof row[5] !== "string" || !/^\d{6}$/.test(row[5])) why.push("PIN code must be 6 digits as text");
+  else if (!(row[5] in region)) why.push("PIN " + row[5] + " is not in " + row[3]);
+  else if (region[row[5]] !== row[4]) why.push("City " + row[4] + " does not match PIN " + row[5]);
+  if (LIB_PLATFORMS.indexOf(row[6]) < 0) why.push("Platform must be Blinkit or Zepto");
+  return p;
+}
+
+function validateRow(tab, row, ctx) {
+  var t = LIB_TABS[tab];
+  if (!Array.isArray(row) || row.length !== t.width) {
+    return ["width " + (Array.isArray(row) ? row.length : "?") + ", expected " + t.width];
+  }
+  var why = [];
+  row.forEach(function (v, i) {
+    if (typeof v !== "string" && typeof v !== "number") why.push("cell " + i + " must be text or a number");
+  });
+  if (!isRunId(row[t.runIdx])) why.push("Run ID must be YYYY-MM-DD HH:MM and a real date");
+  if (tab === "Runs") return why.concat(validateRun(row, ctx));
+
+  if (!LIB_TS_RE.test(String(row[0]))) why.push("Timestamp must be YYYY-MM-DD HH:MM[:SS]");
+  if (row[1] !== "App") why.push("Source must be App");
+  var p = checkPlace(row, ctx, why);
+  var expectedKey = [row[t.runIdx], row[6], row[5], row[t.itemIdx], row[2]].join("|");
+  if (row[t.keyIdx] !== expectedKey) why.push("Check key must be " + expectedKey);
+  if (tab === "Search Log") validateSearch(row, ctx, p, why);
+  else validateAvailability(tab, row, p, why);
+  return why;
+}
+
+function validateAvailability(tab, row, p, why) {
+  var own = tab === "Availability Log";
+  if (p && own && p.heroSkus.indexOf(row[7]) < 0) why.push(row[7] + " is not a hero SKU of " + row[2]);
+  if (p && !own && p.competitorSkus.indexOf(row[7]) < 0) why.push(row[7] + " is not a competitor SKU of " + row[2]);
+  if (p && !own && p.competitors.indexOf(row[16]) < 0) why.push("Competitor brand must be one of " + row[2] + "'s competitors");
+  if (!yn(row[8], false)) why.push("Listed must be Y or N");
+  if (!yn(row[9], true)) why.push("In stock must be Y, N or blank");
+  [[10, "Selling price"], [11, "MRP"], [12, "Competitor comparable price"]].forEach(function (c) {
+    if (!blank(row[c[0]]) && !isNum(row[c[0]], 0)) why.push(c[1] + " must be a number >= 0 or blank");
+  });
+  if (isNum(row[10], 0) && isNum(row[11], 0) && row[10] > row[11]) why.push("Selling price above MRP");
+  if (row[8] === "N" && !(blank(row[9]) && blank(row[10]) && blank(row[11]) && blank(row[12]))) {
+    why.push("Listed = N needs In stock and prices blank");
+  }
+  if (row[8] === "Y" && !yn(row[9], false)) why.push("Listed = Y needs In stock Y or N");
+  if (!blank(row[14]) && !isNum(row[14], 0, 5)) why.push("Rating must be 0-5 or blank");
+  if (!blank(row[15]) && !isInt(row[15], 0)) why.push("Rating count must be a whole number >= 0 or blank");
+}
+
+function validateSearch(row, ctx, p, why) {
+  if (LIB_SEARCH_TYPES.indexOf(row[7]) < 0) why.push("Search type must be one of " + LIB_SEARCH_TYPES.join(", "));
+  if (typeof row[8] !== "string" || row[8].trim() === "") why.push("Keyword must not be empty");
+  else if (row[7] === "Generic" && p) {
+    var ok = ctx.keywords.some(function (k) {
+      return k.active === "Y" && k.type === "Generic" && k.category === p.category &&
+        (k.prospect === "" || k.prospect === row[2]) && k.keyword === row[8];
+    });
+    if (!ok) why.push(row[8] + " is not an active generic keyword for " + row[2]);
+  }
+  if (!blank(row[9]) && !isInt(row[9], 1)) why.push("Prospect best rank must be a whole number >= 1 or blank");
+  if (!blank(row[10]) && !isInt(row[10], 0)) why.push("Prospect organic slots must be a whole number >= 0 or blank");
+  if (!blank(row[11]) && !isInt(row[11], 0)) why.push("Prospect sponsored slots must be a whole number >= 0 or blank");
+  if (!isInt(row[12], 0)) why.push("Total sponsored slots must be a whole number >= 0");
+  if (isInt(row[11], 0) && isInt(row[12], 0) && row[11] > row[12]) why.push("Prospect sponsored slots above total");
+  if (!yn(row[14], true)) why.push("Is #1 sponsored must be Y, N or blank");
+  if (LIB_TIERS.indexOf(row[16]) < 0) why.push("Search volume tier must be High, Medium, Low or blank");
+}
+
+function validateRun(row, ctx) {
+  var why = [];
+  var names = String(row[1]).split("; ");
+  names.forEach(function (n) {
+    var p = ctx.prospects[n];
+    if (!p) { why.push("unknown prospect " + n); return; }
+    if (LIB_BANNED.test(n)) why.push("prospect name " + n + " has a banned character (; * ? ~)");
+    if (p.regions.indexOf(row[2]) < 0) why.push(n + " is not audited in " + row[2]);
+  });
+  if (!ctx.regions[row[2]]) why.push("unknown region " + row[2]);
+  if (!isInt(row[3], 1)) why.push("Planned checks must be a whole number >= 1");
+  if (!isInt(row[4], 0)) why.push("Done must be a whole number >= 0");
+  if (!isInt(row[5], 0)) why.push("Failed must be a whole number >= 0");
+  if (isInt(row[3], 1) && isInt(row[4], 0) && isInt(row[5], 0)) {
+    if (row[4] + row[5] > row[3]) why.push("Done + Failed above Planned");
+    else {
+      var status = row[4] + row[5] === row[3] ? "Complete" : "Partial";
+      if (row[6] !== status) why.push("Status must be " + status);
+    }
+  }
+  return why;
+}
+
 if (typeof module !== "undefined") {
   module.exports = { LIB_TABS: LIB_TABS, LIB_READ_TABS: LIB_READ_TABS, LIB_LOG_TABS: LIB_LOG_TABS,
-    compareHeaders: compareHeaders, isRunId: isRunId, colLetter: colLetter, colIndex: colIndex };
+    compareHeaders: compareHeaders, isRunId: isRunId, colLetter: colLetter, colIndex: colIndex,
+    buildContext: buildContext, validateRow: validateRow };
 }
