@@ -56,7 +56,9 @@ function ctx() {
      ["Bengaluru", "Bengaluru", "Tier 1", "560034", "Koramangala", "Y", "Y", "", "", "", ""],
      ["Mumbai", "Mumbai", "Tier 1", "400050", "Bandra West", "Y", "Y", "", "", "", ""]],
     [["Beauty & personal care", "sunscreen", "Generic", "", "Y", "Medium"],
-     ["Beauty & personal care", "retired term", "Generic", "", "N", ""]]);
+     ["Beauty & personal care", "retired term", "Generic", "", "N", ""],
+     ["Beauty & personal care", "fixture serum", "Own brand", FIX, "Y", "Low"],
+     ["Beauty & personal care", "old fixture term", "Own brand", FIX, "N", ""]]);
 }
 const RID = "2026-12-05 09:00";
 function key(platform, pin, item) { return [RID, platform, pin, item, FIX].join("|"); }
@@ -234,4 +236,17 @@ test("countLogs: today per platform and rows per Run ID", () => {
   const out = L.countLogs({ "Availability Log": av, "Search Log": sl, "Competitor Availability Log": [] }, "2026-12-05");
   assert.deepEqual(out.todayCounts, { Blinkit: 2 });
   assert.deepEqual(out.runLogCounts, { [RID]: 2, "2026-12-04 09:00": 1 });
+});
+
+test("brand searches: a Keywords row of that type, or part of the brand or competitor name", () => {
+  const s = (type, kw) => reasons("Search Log", slRow({ 7: type, 8: kw, 16: "", 18: key("Blinkit", "110017", kw) }));
+  assert.equal(s("Own brand", "fixture co"), "");
+  assert.equal(s("Own brand", "Fixture Co"), "");
+  assert.equal(s("Own brand", "fixture serum"), "");
+  assert.equal(s("Competitor brand", "test rival"), "");
+  assert.match(s("Own brand", "fixtur co"), /not an active own brand keyword/);
+  assert.match(s("Own brand", "old fixture term"), /not an active own brand keyword/);
+  assert.match(s("Own brand", "test rival"), /not an active own brand keyword/);
+  assert.match(s("Competitor brand", "fixture co"), /not an active competitor brand keyword/);
+  assert.match(s("Competitor brand", "fixture serum"), /not an active competitor brand keyword/);
 });

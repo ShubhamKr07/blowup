@@ -275,7 +275,9 @@ function ctx() {
      ["Bengaluru", "Bengaluru", "Tier 1", "560034", "Koramangala", "Y", "Y", "", "", "", ""],
      ["Mumbai", "Mumbai", "Tier 1", "400050", "Bandra West", "Y", "Y", "", "", "", ""]],
     [["Beauty & personal care", "sunscreen", "Generic", "", "Y", "Medium"],
-     ["Beauty & personal care", "retired term", "Generic", "", "N", ""]]);
+     ["Beauty & personal care", "retired term", "Generic", "", "N", ""],
+     ["Beauty & personal care", "fixture serum", "Own brand", FIX, "Y", "Low"],
+     ["Beauty & personal care", "old fixture term", "Own brand", FIX, "N", ""]]);
 }
 const RID = "2026-12-05 09:00";
 function key(platform, pin, item) { return [RID, platform, pin, item, FIX].join("|"); }
@@ -370,6 +372,19 @@ test("each Runs rule rejects with its reason", () => {
     [runRow({ 6: "Complete" }), /Status must be Partial/]
   ];
   for (const [row, re] of cases) assert.match(reasons("Runs", row), re);
+});
+
+test("brand searches: a Keywords row of that type, or part of the brand or competitor name", () => {
+  const s = (type, kw) => reasons("Search Log", slRow({ 7: type, 8: kw, 16: "", 18: key("Blinkit", "110017", kw) }));
+  assert.equal(s("Own brand", "fixture co"), "");
+  assert.equal(s("Own brand", "Fixture Co"), "");
+  assert.equal(s("Own brand", "fixture serum"), "");
+  assert.equal(s("Competitor brand", "test rival"), "");
+  assert.match(s("Own brand", "fixtur co"), /not an active own brand keyword/);
+  assert.match(s("Own brand", "old fixture term"), /not an active own brand keyword/);
+  assert.match(s("Own brand", "test rival"), /not an active own brand keyword/);
+  assert.match(s("Competitor brand", "fixture co"), /not an active competitor brand keyword/);
+  assert.match(s("Competitor brand", "fixture serum"), /not an active competitor brand keyword/);
 });
 
 test("a prospect name with a banned character is refused in Runs", () => {
@@ -475,12 +490,17 @@ function validateAvailability(tab, row, p, why) {
 function validateSearch(row, ctx, p, why) {
   if (LIB_SEARCH_TYPES.indexOf(row[7]) < 0) why.push("Search type must be one of " + LIB_SEARCH_TYPES.join(", "));
   if (typeof row[8] !== "string" || row[8].trim() === "") why.push("Keyword must not be empty");
-  else if (row[7] === "Generic" && p) {
-    var ok = ctx.keywords.some(function (k) {
-      return k.active === "Y" && k.type === "Generic" && k.category === p.category &&
-        (k.prospect === "" || k.prospect === row[2]) && k.keyword === row[8];
+  else if (p && LIB_SEARCH_TYPES.indexOf(row[7]) >= 0) {
+    // Listed in Keywords for this type, or (brand searches) part of the brand / a competitor's name,
+    // because the sheet searches those names automatically without Keywords rows.
+    var kw = row[8].toLowerCase();
+    var listed = ctx.keywords.some(function (k) {
+      return k.active === "Y" && k.type === row[7] && k.category === p.category &&
+        (k.prospect === "" || k.prospect === row[2]) && String(k.keyword).toLowerCase() === kw;
     });
-    if (!ok) why.push(row[8] + " is not an active generic keyword for " + row[2]);
+    var names = row[7] === "Own brand" ? [row[2]] : row[7] === "Competitor brand" ? p.competitors : [];
+    var named = names.some(function (n) { return n.toLowerCase().indexOf(kw) >= 0; });
+    if (!listed && !named) why.push(row[8] + " is not an active " + row[7].toLowerCase() + " keyword for " + row[2]);
   }
   if (!blank(row[9]) && !isInt(row[9], 1)) why.push("Prospect best rank must be a whole number >= 1 or blank");
   if (!blank(row[10]) && !isInt(row[10], 0)) why.push("Prospect organic slots must be a whole number >= 0 or blank");

@@ -185,12 +185,17 @@ function validateAvailability(tab, row, p, why) {
 function validateSearch(row, ctx, p, why) {
   if (LIB_SEARCH_TYPES.indexOf(row[7]) < 0) why.push("Search type must be one of " + LIB_SEARCH_TYPES.join(", "));
   if (typeof row[8] !== "string" || row[8].trim() === "") why.push("Keyword must not be empty");
-  else if (row[7] === "Generic" && p) {
-    var ok = ctx.keywords.some(function (k) {
-      return k.active === "Y" && k.type === "Generic" && k.category === p.category &&
-        (k.prospect === "" || k.prospect === row[2]) && k.keyword === row[8];
+  else if (p && LIB_SEARCH_TYPES.indexOf(row[7]) >= 0) {
+    // Listed in Keywords for this type, or (brand searches) part of the brand / a competitor's name,
+    // because the sheet searches those names automatically without Keywords rows.
+    var kw = row[8].toLowerCase();
+    var listed = ctx.keywords.some(function (k) {
+      return k.active === "Y" && k.type === row[7] && k.category === p.category &&
+        (k.prospect === "" || k.prospect === row[2]) && String(k.keyword).toLowerCase() === kw;
     });
-    if (!ok) why.push(row[8] + " is not an active generic keyword for " + row[2]);
+    var names = row[7] === "Own brand" ? [row[2]] : row[7] === "Competitor brand" ? p.competitors : [];
+    var named = names.some(function (n) { return n.toLowerCase().indexOf(kw) >= 0; });
+    if (!listed && !named) why.push(row[8] + " is not an active " + row[7].toLowerCase() + " keyword for " + row[2]);
   }
   if (!blank(row[9]) && !isInt(row[9], 1)) why.push("Prospect best rank must be a whole number >= 1 or blank");
   if (!blank(row[10]) && !isInt(row[10], 0)) why.push("Prospect organic slots must be a whole number >= 0 or blank");
