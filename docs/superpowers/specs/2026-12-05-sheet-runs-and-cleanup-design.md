@@ -12,7 +12,7 @@ All changes are made through the Google Sheets connector. The repo holds only th
 
 ## 1. Backup and cleanup
 
-1. Drive copy of the sheet: "QC Shelf Audit - Multi-Region (backup 2026-12-05)". Nothing below starts before the copy exists.
+1. All work happens on a Drive copy, "QC Shelf Audit - Multi-Region (milestone 2 work)"; the original is never written. After the pass check, the titles swap: the copy becomes "QC Shelf Audit - Multi-Region" and the original becomes "QC Shelf Audit - Multi-Region (pre-milestone-2, 2026-12-05)", which is the rollback.
 2. Prospects rows 6–11: clear the typed columns (A–E, G–M, S–AB). Keep the formula columns F and N–R. Clear, never delete rows: Leaderboard row N reads Prospects row N, so deleting rows would give #REF!.
 3. Pre-clear inventory: read every Availability Log and Search Log row from 3 down; record the row count per prospect. If any row's Prospect is not one of the 6 demo prospects (Dewdrop Botanics, Kesar & Clay, FuelRoot Nutrition, Munchwise, Tinytoes Organics, Pawsome Pantry), stop and ask before clearing anything.
 4. Availability Log: clear A3:P (all rows from 3 down). Search Log: clear A3:Q. Header array formulas (Search Log R1:U1) stay. Afterwards confirm both logs hold only row 2 below the header.
@@ -39,7 +39,7 @@ All new columns go after the last existing column, so no current formula referen
 
 New tabs:
 
-- **Runs**: A Run ID, B Prospects (names joined by "; "), C Region, D Planned checks, E Done, F Failed, G Status (Complete / Partial, written by the app), H Run date (auto, header array: `DATEVALUE(LEFT(A,10))`), I Status (auto): "Duplicate" when the Run ID appears more than once on Runs, else "Complete" when Done + Failed = Planned, else "Partial"; J Check (auto): "Mismatch" when G differs from I, else blank. One row appended per finished run. The bridge skips a Runs row whose Run ID is already on Runs (same idempotency as Check keys). Failed checks do not stop a run being Complete (PRD: failed checks are left out of its scores, not counted as gaps).
+- **Runs**: A Run ID, B Prospects (names joined by "; "), C Region, D Planned checks, E Done, F Failed, G Status (Complete / Partial, written by the app), H Run date (auto, header array: `DATEVALUE(LEFT(A,10))`), I Status (auto): "Duplicate" when the Run ID appears more than once on Runs; "Invalid" when Planned, Done or Failed is blank or not a number, Planned ≤ 0, a count is negative, or Done + Failed > Planned; else "Complete" when Done + Failed = Planned; else "Partial"; J Check (auto): "Mismatch" when G differs from I, else blank. One row appended per finished run. The bridge skips a Runs row whose Run ID is already on Runs (same idempotency as Check keys). Failed checks do not stop a run being Complete (PRD: failed checks are left out of its scores, not counted as gaps).
 - **Competitor Availability Log**: A–P with the Availability Log's exact headers (Hero SKU holds the competitor SKU), Q Competitor brand, R Run ID, S Check key. Not scored yet.
 
 Formats and rules:
@@ -128,11 +128,13 @@ Pass check:
 2. Set the fixture's Status to blank: Leaderboard shows it with opportunity 31 (Delhi NCR), 4 and the Bengaluru stale text (Bengaluru), 22 (All). Restore Status "Test fixture": the row disappears.
 3. Leaderboard shows no GlowLab row and no demo prospects; Search Log R–U still compute for the fixture rows.
 4. The bridge's header check strings (section 2 headers) match the sheet exactly.
-5. Runs guards: temporarily add a copy of the 2026-11-20 Runs row: both show "Duplicate" and the Delhi NCR average drops to the 1 Dec run alone (score 14). Temporarily set the 1 Dec row's Done to 3 while G says Complete: I shows "Partial", J shows "Mismatch", and the Delhi average becomes the 20 Nov run alone (48). Remove or undo both, and the values in the table above come back.
+5. Runs guards: temporarily add a copy of the 2026-11-20 Runs row: both show "Duplicate" and the Delhi NCR average drops to the 1 Dec run alone (score 14). Temporarily set the 1 Dec row's Done to 3 while G says Complete: I shows "Partial", J shows "Mismatch", and the Delhi average becomes the 20 Nov run alone (48). A Runs row with blank or impossible counters shows "Invalid" and leaves the Delhi average at 31. Remove or undo each, and the values in the table above come back.
 
 ## 5. Codex adversarial review (2026-12-05)
 
 Four findings, all addressed above: derived run status with a mismatch flag (Codex's "reject Complete when Failed > 0" not taken: it contradicts the PRD); Run ID duplicates flagged and kept out of the average, bridge skips repeat Runs rows (a UUID not taken: one tablet, one run at a time, start time to the minute); pre-clear inventory before the log clear; DAILY_CAP marked as app-enforced.
+
+Second Codex review (of the plan): blank or invalid run counters now give "Invalid", never Complete; all work moves to a copy with a title swap as the rollback; the formula checker inspects every log aggregate call.
 
 ## 6. Out of scope
 

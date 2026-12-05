@@ -12,9 +12,9 @@
 
 ## Global Constraints
 
-- Sheet: Drive file titled exactly "QC Shelf Audit - Multi-Region" (owner's Drive). Find its ID with `mcp__claude_ai_Google_Drive__search_files` (`title = 'QC Shelf Audit - Multi-Region'`); call it `SHEET_ID` below. Never write the ID, PIN codes beyond the fixture's public ones, names or emails into this public repo.
-- Tab sheetIds (gid): Start Here 2130157984, Data Dictionary 900100200, Leaderboard 1543502750, Scorecard 2040237286, Prospects 482572750, Keywords 138953574, Categories 756734721, Regions & PINs 520205120, Availability Log 1879325327, Search Log 682444334. New tabs get their ids from the addSheet reply.
-- Nothing is written before the backup copy "QC Shelf Audit - Multi-Region (backup 2026-12-05)" exists (Task 1).
+- Original sheet: Drive file titled exactly "QC Shelf Audit - Multi-Region" (owner's Drive), `ORIG_ID`. **Nothing is ever written to it** until the Task 11 title swap.
+- Working sheet: Task 1 copies the original to "QC Shelf Audit - Multi-Region (milestone 2 work)", `SHEET_ID`. Tasks 2–10 write only to `SHEET_ID`. If any task fails, the original is untouched: report, and either fix forward on the copy or trash the copy and restart from Task 1. Never write the IDs, PIN codes beyond the fixture's public ones, names or emails into this public repo.
+- Tab sheetIds (gid) — a Drive copy keeps them; Task 1 confirms: Start Here 2130157984, Data Dictionary 900100200, Leaderboard 1543502750, Scorecard 2040237286, Prospects 482572750, Keywords 138953574, Categories 756734721, Regions & PINs 520205120, Availability Log 1879325327, Search Log 682444334. New tabs get their ids from the addSheet reply.
 - Never delete rows or columns on Prospects, Leaderboard or Scorecard: Leaderboard row N reads Prospects row N.
 - Never write into Search Log R:U, Availability Log S:T, Search Log X:Y, Runs H:J, or any other array-formula column below its header.
 - Instamart columns and rows stay exactly as they are.
@@ -38,25 +38,25 @@
 
 ---
 
-### Task 1: Backup and pre-clear inventory
+### Task 1: Working copy and pre-clear inventory
 
-**Files:** none in the repo. Sheet: read-only, plus one Drive copy.
+**Files:** none in the repo. Drive: one copy. Sheets: read-only.
 
 **Interfaces:**
-- Produces: the backup file ID (keep it in the ledger line, not in the repo) and the recorded row counts.
+- Produces: `ORIG_ID`, `SHEET_ID` (keep both in the ledger line, not in the repo) and the recorded row counts.
 
-- [ ] **Step 1: Find the sheet.** `search_files` with `title = 'QC Shelf Audit - Multi-Region' and mimeType = 'application/vnd.google-apps.spreadsheet'`. Expected: exactly one file with that exact title (the backup does not exist yet). Note its ID as `SHEET_ID`.
+- [ ] **Step 1: Find the original.** `search_files` with `title = 'QC Shelf Audit - Multi-Region' and mimeType = 'application/vnd.google-apps.spreadsheet'`. Expected: exactly one file with that exact title. Note its ID as `ORIG_ID`.
 
-- [ ] **Step 2: Make the backup.** `mcp__claude_ai_Google_Drive__copy_file` with `fileId: SHEET_ID`, `title: "QC Shelf Audit - Multi-Region (backup 2026-12-05)"`. Expected: a new file ID is returned.
+- [ ] **Step 2: Make the working copy.** `mcp__claude_ai_Google_Drive__copy_file` with `fileId: ORIG_ID`, `title: "QC Shelf Audit - Multi-Region (milestone 2 work)"`. The returned ID is `SHEET_ID`.
 
-- [ ] **Step 3: Verify the backup.** `get_values` on the backup, range `'Availability Log'!A1:C5`. Expected: row 1 headers `Timestamp, Source, Prospect`; row 3 prospect `Dewdrop Botanics`.
+- [ ] **Step 3: Verify the copy.** `get_spreadsheet` on `SHEET_ID` with `fields: ["sheets.properties.title","sheets.properties.sheetId"]`. Expected: the 10 tabs with exactly the gids listed in Global Constraints. If any gid differs, use the copy's gids everywhere and note them in the ledger. `get_values` `'Availability Log'!A1:C3` on `SHEET_ID`: headers `Timestamp, Source, Prospect`; row 3 prospect `Dewdrop Botanics`.
 
-- [ ] **Step 4: Inventory the logs.** `get_values` on SHEET_ID for `'Availability Log'!C3:C5000` and `'Search Log'!C3:C5000`. Count rows per distinct prospect. Allowed names: `Dewdrop Botanics`, `Kesar & Clay`, `FuelRoot Nutrition`, `Munchwise`, `Tinytoes Organics`, `Pawsome Pantry`. Expected: every non-blank row is one of these six; blank rows only after the last filled row.
+- [ ] **Step 4: Inventory the logs.** `get_values` on `SHEET_ID` for `'Availability Log'!C3:C5000` and `'Search Log'!C3:C5000`. Count rows per distinct prospect. Allowed names: `Dewdrop Botanics`, `Kesar & Clay`, `FuelRoot Nutrition`, `Munchwise`, `Tinytoes Organics`, `Pawsome Pantry`. Expected: every non-blank row is one of these six; blank rows only after the last filled row.
   - If any other name appears: STOP, report the names and their counts, change nothing.
 
 - [ ] **Step 5: Inventory Prospects.** `get_values` `Prospects!A5:A12`. Expected: A5 `Example: GlowLab (fictional)`, A6:A11 the six demo names, A12 blank.
 
-- [ ] **Step 6: Ledger.** Append `M2 Task 1: complete (backup <backup id>; Availability Log rows per prospect {...}; Search Log rows per prospect {...})`.
+- [ ] **Step 6: Ledger.** Append `M2 Task 1: complete (ORIG_ID=<id>; SHEET_ID=<id>; Availability Log rows per prospect {...}; Search Log rows per prospect {...})`.
 
 ---
 
@@ -80,6 +80,7 @@
   - `get_values` `Prospects!A5:R11`: row 5 unchanged; rows 6–11 A–E, G–M empty; F and N–R show blank (their formulas return "" for a blank brand).
   - `get_spreadsheet` formulas for `Prospects!F6:F11` and `Prospects!N6:R6`: formulas still present.
   - `get_values` `Leaderboard!A6:AM11`: no #REF!; cells blank.
+  - All reads and writes in this task and later ones use `SHEET_ID`, never `ORIG_ID`.
 
 - [ ] **Step 4: Ledger.** `M2 Task 2: complete (demo cleared, example prices numeric)`.
 
@@ -227,10 +228,10 @@
 - [ ] **Step 1: Runs formulas.** `update_formulas` range `Runs!H1:J1`:
   ```json
   [["={\"Run date (auto)\";MAP(A2:A,LAMBDA(rid,IF(rid=\"\",\"\",DATEVALUE(LEFT(rid,10)))))}",
-    "={\"Status (auto)\";MAP(A2:A,D2:D,E2:E,F2:F,LAMBDA(rid,planned,done,failed,IF(rid=\"\",\"\",IF(SUMPRODUCT(--($A$2:$A=rid))>1,\"Duplicate\",IF(N(done)+N(failed)=N(planned),\"Complete\",\"Partial\")))))}",
+    "={\"Status (auto)\";MAP(A2:A,D2:D,E2:E,F2:F,LAMBDA(rid,planned,done,failed,IF(rid=\"\",\"\",IF(SUMPRODUCT(--($A$2:$A=rid))>1,\"Duplicate\",IF(NOT(AND(ISNUMBER(planned),ISNUMBER(done),ISNUMBER(failed))),\"Invalid\",IF(OR(planned<=0,done<0,failed<0,done+failed>planned),\"Invalid\",IF(done+failed=planned,\"Complete\",\"Partial\")))))))}",
     "={\"Check (auto)\";MAP(A2:A,G2:G,I2:I,LAMBDA(rid,app,own,IF(rid=\"\",\"\",IF(app=own,\"\",\"Mismatch\"))))}"]]
   ```
-  (SUMPRODUCT equality is used on purpose: COUNTIF would read a criterion like `2026-11-20 10:00` as a date and miss the text cells.)
+  (SUMPRODUCT equality is used on purpose: COUNTIF would read a criterion like `2026-11-20 10:00` as a date and miss the text cells. The counters are tested with ISNUMBER first, in a separate IF, so blank or text counters give "Invalid" instead of coercing to 0, and arithmetic never runs on text.)
 
 - [ ] **Step 2: Availability Log formulas.** `update_formulas` range `'Availability Log'!S1:T1`:
   ```json
@@ -286,7 +287,7 @@
 
 - [ ] **Step 3: Run the checker.** Fetch formulas for `Leaderboard!A6:AM55` into the saved-file path, then:
   `python3 scripts/sheet/check_criteria.py <path> Leaderboard leaderboard`
-  Expected: `Leaderboard: 950 cells with log formulas, 0 wrong`, exit 0.
+  Expected: `Leaderboard: 950 cells with log aggregates, 0 wrong`, exit 0. (Before the replacement it reports 1700 wrong calls: that is the failing state.)
 
 - [ ] **Step 4: Hide the fixture and add AN/AO.** `update_formulas` range `Leaderboard!B6:E6`:
   ```json
@@ -341,7 +342,7 @@
   - `find` `('Search Log'!\$G:\$G,("[^"]*"|\$?[A-Z]+\$?[0-9]+))(,'Search Log'!)`, `replacement` `$1,SL_RUN,RUNSEL,SL_IN,AVGSEL$3`
   (If Task 6 needed the fallback, use the same Python `re.sub` per cell here, with these suffixes, over rows 39, 43–45 and 49–62.)
 
-- [ ] **Step 3: Run the checker.** Fetch formulas for `Scorecard!A1:AJ80`, then `python3 scripts/sheet/check_criteria.py <path> Scorecard scorecard`. Expected: `0 wrong`, exit 0.
+- [ ] **Step 3: Run the checker.** Fetch formulas for `Scorecard!A1:AJ80`, then `python3 scripts/sheet/check_criteria.py <path> Scorecard scorecard`. Expected: `Scorecard: 342 cells with log aggregates, 0 wrong`, exit 0. (Before: 612 wrong calls.)
 
 - [ ] **Step 4: Verify every expected row.** For each case set `B4` and `B5` with `update_values`, then `get_values` `Scorecard!A39:AG39` and `Scorecard!D5:E5`. Column map: B shelf checks, C distribution, D in stock when listed, K search presence, L share of search, M paid share, Q own brand holds #1, AE opportunity, AF verdict, AG biggest gap. Percentages may read as 1, 0.5 etc.; compare as numbers rounded to whole percent.
 
@@ -375,7 +376,11 @@
 
 - [ ] **Step 4: Undo.** `update_values` `Runs!E5` → `[[4]]`; `Scorecard!B4` `All`, `B5` `Last 30 days (average)`. Expected: `Runs!I5` `Complete`, `J5` blank, `Scorecard!AE39` `22`.
 
-- [ ] **Step 5: Ledger.** `M2 Task 8: complete (duplicate 14, mismatch 48, restored 22)`.
+- [ ] **Step 5: Invalid counters.** `update_values` `Runs!A7:G7` → `[["2026-12-04 10:00","Test: Fixture Co (fictional)","Delhi NCR","","","","Complete"]]`. Set `Scorecard!B4` `Delhi NCR`. Expected: `Runs!I7` `Invalid`, `J7` `Mismatch`; `Scorecard!AE39` still `31`; `Scorecard!E5` blank. Then `update_values` `Runs!D7:F7` → `[["four",4,0]]`: `I7` still `Invalid`. Then `[[0,0,0]]`: `Invalid`. Then `[[4,5,0]]`: `Invalid`.
+
+- [ ] **Step 6: Undo.** `batch_clear_values` `["Runs!A7:G7"]`; `Scorecard!B4` `All`. Expected: `Runs!I7` blank, `Scorecard!AE39` `22`.
+
+- [ ] **Step 7: Ledger.** `M2 Task 8: complete (duplicate 14, mismatch 48, invalid kept out 31, restored 22)`.
 
 ---
 
@@ -392,7 +397,7 @@
    ["Start Here","B62 (DAILY_CAP)","Daily cap per platform account (checks)","Setting","Whole number, default 100","Read by the app; the sheet does not enforce it.","Account-safety limit for the audit accounts"],
    ["Availability Log","Q (AV_RUN)","Run ID","App","Text YYYY-MM-DD HH:MM","Start date and time of the run that wrote the row; shared by every prospect in a run, kept across resumes.","Tablet app"],
    ["Availability Log","R","Check key","App","Text","Run ID|platform|PIN|SKU|prospect. The bridge skips a row whose key is already in the log.","Tablet app"],
-   ["Availability Log","S","Run status (auto)","Formula","Complete / Partial / Duplicate / No run row","The run's status from Runs › Status (auto).","Calculated from Runs A, I"],
+   ["Availability Log","S","Run status (auto)","Formula","Complete / Partial / Duplicate / Invalid / No run row","The run's status from Runs › Status (auto).","Calculated from Runs A, I"],
    ["Availability Log","T (AV_IN)","In average (auto)","Formula","Y / N","Y when the run is Complete and started within WINDOW days of the latest Complete run for this prospect and region.","Calculated from this tab C, D, Q, S; Runs B, C, H, I; WINDOW"],
    ["Search Log","V (SL_RUN)","Run ID","App","Text YYYY-MM-DD HH:MM","As Availability Log Q.","Tablet app"],
    ["Search Log","W","Check key","App","Text","Run ID|platform|PIN|keyword|prospect.","Tablet app"],
@@ -404,7 +409,7 @@
    ["Runs","D–F","Planned checks, Done, Failed","App","Whole numbers","Checks the run planned, finished and gave up on.","Tablet app"],
    ["Runs","G","Status","App","Complete / Partial","The app's own view; compared with I.","Tablet app"],
    ["Runs","H","Run date (auto)","Formula","Date","Date part of the Run ID.","Calculated from Runs A"],
-   ["Runs","I","Status (auto)","Formula","Complete / Partial / Duplicate","Duplicate when the Run ID appears more than once; else Complete when Done + Failed = Planned; else Partial. Only Complete counts.","Calculated from Runs A, D, E, F"],
+   ["Runs","I","Status (auto)","Formula","Complete / Partial / Duplicate / Invalid","Duplicate when the Run ID appears more than once; Invalid when Planned, Done or Failed is blank or not a number, Planned is 0 or less, a count is negative, or Done + Failed is more than Planned; else Complete when Done + Failed = Planned; else Partial. Only Complete counts.","Calculated from Runs A, D, E, F"],
    ["Runs","J","Check (auto)","Formula","Mismatch or blank","Mismatch when G differs from I.","Calculated from Runs G, I"],
    ["Competitor Availability Log","A–P","As Availability Log A–P","App","As Availability Log","One row per competitor SKU check; Hero SKU holds the competitor SKU. Not scored yet.","Tablet app"],
    ["Competitor Availability Log","Q","Competitor brand","App","Text","Competitor brand as on Prospects T–V.","Tablet app"],
@@ -460,4 +465,10 @@
 
 - [ ] **Step 3: Header names for the bridge.** `get_values` row 1 of Availability Log (A1:T1), Search Log (A1:Y1), Runs (A1:J1), Competitor Availability Log (A1:S1) and `Prospects!A4:AQ4`. Save them (no data rows) to the ledger line for milestone 3's header check.
 
-- [ ] **Step 4: Ledger and report.** `M2 Task 11: complete (pass check 1–5 green)`. Report to the user: what changed, the backup file name, the PRD suggestions waiting for review, and that milestone 3 (pilot) can start.
+- [ ] **Step 4: Swap titles (promotion).** Only after Steps 1–3 pass.
+  1. `get_file_metadata` on `ORIG_ID`; if `capabilities.canEdit` is true, `update_file` its title to `QC Shelf Audit - Multi-Region (pre-milestone-2, 2026-12-05)`. If it is false or Drive refuses: STOP and ask the user to rename the original in Drive to that exact title; continue only after they confirm.
+  2. `update_file` on `SHEET_ID`: title `QC Shelf Audit - Multi-Region`.
+  3. `search_files` `title contains 'QC Shelf Audit - Multi-Region'`: exactly one file with the exact main title (`SHEET_ID`) and one with the pre-milestone-2 title (`ORIG_ID`).
+  The original is the rollback: swapping the two titles back restores the old sheet.
+
+- [ ] **Step 5: Ledger and report.** `M2 Task 11: complete (pass check 1–5 green; titles swapped)`. Report to the user: what changed, that the live sheet now has a new file ID (their old bookmark opens the pre-milestone-2 original), the PRD suggestions waiting for review, and that milestone 3 (pilot) can start.

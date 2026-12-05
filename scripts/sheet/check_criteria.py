@@ -36,17 +36,35 @@ def col(i):
     return s
 
 
+def calls(f):
+    """Yield the argument text of every COUNTIFS/SUMIFS/AVERAGEIFS call in f."""
+    for m in re.finditer(r"(?:COUNTIFS|SUMIFS|AVERAGEIFS)\(", f, re.I):
+        depth, i = 1, m.end()
+        while i < len(f) and depth:
+            depth += {"(": 1, ")": -1}.get(f[i], 0)
+            i += 1
+        yield f[m.end():i - 1]
+
+
 def bad_cells(formulas, mode):
-    """formulas: {address: formula}. Returns [(address, reason)]."""
+    """formulas: {address: formula}. Returns [(address, reason)].
+
+    Every aggregate call that references a log must carry, for each log it
+    references, exactly one Platform pair (whole column $G:$G) followed by
+    the mode's suffix. Calls with no Platform pair, a bounded or relative G
+    range, a missing suffix or a doubled suffix all fail.
+    """
     out = []
     for addr, f in formulas.items():
-        for log, pat in PLATFORM.items():
-            suffix = SUFFIX[mode][log]
-            pairs = len(re.findall(pat, f))
-            good = len(re.findall(pat + re.escape(suffix) + r"(?!" + re.escape(suffix) + ")", f))
-            doubled = len(re.findall(re.escape(suffix + suffix), f))
-            if pairs != good or doubled:
-                out.append((addr, f"{log}: {pairs} platform pairs, {good} with suffix, {doubled} doubled"))
+        for n, args in enumerate(calls(f), 1):
+            for log, pat in PLATFORM.items():
+                if f"'{log}'!" not in args:
+                    continue
+                suffix = SUFFIX[mode][log]
+                pairs = len(re.findall(pat, args))
+                good = len(re.findall(pat + re.escape(suffix) + r"(?!" + re.escape(suffix) + ")", args))
+                if pairs != 1 or good != 1:
+                    out.append((addr, f"call {n}, {log}: {pairs} platform pairs, {good} with suffix"))
     return out
 
 
@@ -70,9 +88,14 @@ def selftest():
     ok = "=COUNTIFS('Availability Log'!$C:$C,$B6,'Availability Log'!$G:$G,\"*\",AV_IN,\"Y\",'Availability Log'!$I:$I,\"Y\")"
     missing = "=COUNTIFS('Search Log'!$C:$C,$B6,'Search Log'!$G:$G,\"*\",'Search Log'!$H:$H,\"Generic\")"
     doubled = "=COUNTIFS('Availability Log'!$G:$G,$A43,AV_IN,\"Y\",AV_IN,\"Y\")"
-    res = dict(bad_cells({"A1": ok, "A2": missing, "A3": doubled}, "leaderboard"))
+    no_platform = "=COUNTIFS('Availability Log'!$C:$C,$B6,AV_IN,\"Y\")"
+    bounded = "=COUNTIFS('Availability Log'!$G$2:$G$5000,\"*\",AV_IN,\"Y\")"
+    half = ok + "+COUNTIFS('Availability Log'!$C:$C,$B6,'Availability Log'!$G:$G,\"*\")"
+    res = dict(bad_cells({"A1": ok, "A2": missing, "A3": doubled, "A4": no_platform,
+                          "A5": bounded, "A6": half}, "leaderboard"))
     assert "A1" not in res, res
-    assert "A2" in res and "A3" in res, res
+    for a in ("A2", "A3", "A4", "A5", "A6"):
+        assert a in res, (a, res)
     sc = "=SUMIFS('Search Log'!$R:$R,'Search Log'!$G:$G,$A43,SL_RUN,RUNSEL,SL_IN,AVGSEL)"
     assert bad_cells({"B43": sc}, "scorecard") == []
     print("selftest ok")
@@ -87,6 +110,6 @@ if __name__ == "__main__":
     bad = bad_cells(fs, mode)
     for addr, why in bad:
         print(addr, why)
-    with_logs = sum(1 for f in fs.values() if "Log'!$G:$G" in f)
-    print(f"{title}: {with_logs} cells with log formulas, {len(bad)} wrong")
+    with_logs = sum(1 for f in fs.values() if any(f"'{l}'!" in a for a in calls(f) for l in PLATFORM))
+    print(f"{title}: {with_logs} cells with log aggregates, {len(bad)} wrong")
     sys.exit(1 if bad else 0)
