@@ -51,7 +51,7 @@
 
 - [ ] **Step 3: Verify the copy.** `get_spreadsheet` on `SHEET_ID` with `fields: ["sheets.properties.title","sheets.properties.sheetId"]`. Expected: the 10 tabs with exactly the gids listed in Global Constraints. If any gid differs, use the copy's gids everywhere and note them in the ledger. `get_values` `'Availability Log'!A1:C3` on `SHEET_ID`: headers `Timestamp, Source, Prospect`; row 3 prospect `Dewdrop Botanics`.
 
-- [ ] **Step 4: Inventory the logs.** `get_values` on `SHEET_ID` for `'Availability Log'!C3:C5000` and `'Search Log'!C3:C5000`. Count rows per distinct prospect. Allowed names: `Dewdrop Botanics`, `Kesar & Clay`, `FuelRoot Nutrition`, `Munchwise`, `Tinytoes Organics`, `Pawsome Pantry`. Expected: every non-blank row is one of these six; blank rows only after the last filled row.
+- [ ] **Step 4: Inventory the logs.** `get_values` on `SHEET_ID` for `'Availability Log'!C3:C1000` and `'Search Log'!C3:C1000`. Count rows per distinct prospect. Allowed names: `Dewdrop Botanics`, `Kesar & Clay`, `FuelRoot Nutrition`, `Munchwise`, `Tinytoes Organics`, `Pawsome Pantry`. Expected: every non-blank row is one of these six; blank rows only after the last filled row.
   - If any other name appears: STOP, report the names and their counts, change nothing.
 
 - [ ] **Step 5: Inventory Prospects.** `get_values` `Prospects!A5:A12`. Expected: A5 `Example: GlowLab (fictional)`, A6:A11 the six demo names, A12 blank.
@@ -69,7 +69,7 @@
 - Produces: empty logs below row 2, Prospects rows 6–11 typed cells empty.
 
 - [ ] **Step 1: Clear.** `batch_clear_values` with ranges:
-  `["Prospects!A6:E11","Prospects!G6:M11","Prospects!S6:AB11","'Availability Log'!A3:P5000","'Search Log'!A3:Q5000"]`.
+  `["Prospects!A6:E11","Prospects!G6:M11","Prospects!S6:AB11","'Availability Log'!A3:P1000","'Search Log'!A3:Q1000"]`.
   (Column F and N–R on Prospects are formulas: not in the list. Search Log R:U are the header array formulas: not in the list.)
 
 - [ ] **Step 2: Fix the example prices.** `update_values` range `'Availability Log'!K2:M2`, values `[[499, 699, 449]]`.
@@ -110,8 +110,8 @@
    {"addSheet":{"properties":{"title":"Runs","index":10,"gridProperties":{"rowCount":1000,"columnCount":10,"frozenRowCount":1}}}},
    {"addSheet":{"properties":{"title":"Competitor Availability Log","index":11,"gridProperties":{"rowCount":1000,"columnCount":19,"frozenRowCount":1}}}},
    {"appendDimension":{"sheetId":482572750,"dimension":"COLUMNS","length":13}},
-   {"repeatCell":{"range":{"sheetId":1879325327,"startRowIndex":1,"endRowIndex":5000,"startColumnIndex":16,"endColumnIndex":17},"cell":{"userEnteredFormat":{"numberFormat":{"type":"TEXT"}}},"fields":"userEnteredFormat.numberFormat"}},
-   {"repeatCell":{"range":{"sheetId":682444334,"startRowIndex":1,"endRowIndex":5000,"startColumnIndex":21,"endColumnIndex":22},"cell":{"userEnteredFormat":{"numberFormat":{"type":"TEXT"}}},"fields":"userEnteredFormat.numberFormat"}},
+   {"repeatCell":{"range":{"sheetId":1879325327,"startRowIndex":1,"endRowIndex":1000,"startColumnIndex":16,"endColumnIndex":17},"cell":{"userEnteredFormat":{"numberFormat":{"type":"TEXT"}}},"fields":"userEnteredFormat.numberFormat"}},
+   {"repeatCell":{"range":{"sheetId":682444334,"startRowIndex":1,"endRowIndex":1000,"startColumnIndex":21,"endColumnIndex":22},"cell":{"userEnteredFormat":{"numberFormat":{"type":"TEXT"}}},"fields":"userEnteredFormat.numberFormat"}},
    {"addNamedRange":{"namedRange":{"name":"WINDOW","range":{"sheetId":2130157984,"startRowIndex":60,"endRowIndex":61,"startColumnIndex":1,"endColumnIndex":2}}}},
    {"addNamedRange":{"namedRange":{"name":"DAILY_CAP","range":{"sheetId":2130157984,"startRowIndex":61,"endRowIndex":62,"startColumnIndex":1,"endColumnIndex":2}}}}
   ]
@@ -142,7 +142,7 @@
   - `get_values` `Prospects!A4:AQ4`: AB4 `Notes`, AC4…AQ4 as written.
   - `get_values` `Leaderboard!A6:AM6` still blank, no errors.
 
-- [ ] **Step 7: Ledger.** `M2 Task 3: complete (RUNS_ID=<id>, CAL_ID=<id>, 8 named ranges pending RUNSEL/AVGSEL in Task 7)`.
+- [ ] **Step 7: Ledger.** `M2 Task 3: complete (RUNS_ID=<id>, CAL_ID=<id>, 2 named ranges added, RUNSEL/AVGSEL pending in Task 7 for 4 in all)`.
 
 ---
 
@@ -222,11 +222,11 @@
 
 - [ ] **Step 1: Runs formulas.** `update_formulas` range `Runs!H1:J1`:
   ```json
-  [["={\"Run date (auto)\";MAP(A2:A,LAMBDA(rid,IF(rid=\"\",\"\",DATEVALUE(LEFT(rid,10)))))}",
-    "={\"Status (auto)\";MAP(A2:A,D2:D,E2:E,F2:F,LAMBDA(rid,planned,done,failed,IF(rid=\"\",\"\",IF(SUMPRODUCT(--($A$2:$A=rid))>1,\"Duplicate\",IF(NOT(AND(ISNUMBER(planned),ISNUMBER(done),ISNUMBER(failed))),\"Invalid\",IF(OR(planned<=0,done<0,failed<0,done+failed>planned),\"Invalid\",IF(done+failed=planned,\"Complete\",\"Partial\")))))))}",
+  [["={\"Run date (auto)\";MAP(A2:A,LAMBDA(rid,IF(rid=\"\",\"\",IFERROR(DATEVALUE(LEFT(rid,10)),\"\"))))}",
+    "={\"Status (auto)\";MAP(A2:A,D2:D,E2:E,F2:F,LAMBDA(rid,planned,done,failed,IF(rid=\"\",\"\",IF(SUMPRODUCT(--($A$2:$A=rid))>1,\"Duplicate\",IF(NOT(REGEXMATCH(TO_TEXT(rid),\"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}$\")),\"Invalid\",IF(NOT(AND(ISNUMBER(planned),ISNUMBER(done),ISNUMBER(failed))),\"Invalid\",IF(OR(planned<=0,done<0,failed<0,done+failed>planned),\"Invalid\",IF(done+failed=planned,\"Complete\",\"Partial\"))))))))}",
     "={\"Check (auto)\";MAP(A2:A,G2:G,I2:I,LAMBDA(rid,app,own,IF(rid=\"\",\"\",IF(app=own,\"\",\"Mismatch\"))))}"]]
   ```
-  (SUMPRODUCT equality is used on purpose: COUNTIF would read a criterion like `2026-11-20 10:00` as a date and miss the text cells. The counters are tested with ISNUMBER first, in a separate IF, so blank or text counters give "Invalid" instead of coercing to 0, and arithmetic never runs on text.)
+  (SUMPRODUCT equality is used on purpose: COUNTIF would read a criterion like `2026-11-20 10:00` as a date and miss the text cells. The counters are tested with ISNUMBER first, in a separate IF, so blank or text counters give "Invalid" instead of coercing to 0, and arithmetic never runs on text. A Run ID that is not text in `YYYY-MM-DD HH:MM` form, including one stored as a date number, gives "Invalid" and a blank Run date, so it cannot clear a prospect's window anchor; added after the final review.)
 
 - [ ] **Step 2: Availability Log formulas.** `update_formulas` range `'Availability Log'!S1:T1`:
   ```json
