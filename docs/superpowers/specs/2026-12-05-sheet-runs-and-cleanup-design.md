@@ -13,7 +13,7 @@ All changes are made through the Google Sheets connector. The repo holds only th
 ## 1. Backup and cleanup
 
 1. Drive copy of the sheet: "QC Shelf Audit - Multi-Region (backup 2026-12-05)". Nothing below starts before the copy exists.
-2. Prospects rows 6–11: clear the typed columns (A–M, S–AB). Keep the formula columns N–R. Clear, never delete rows: Leaderboard row N reads Prospects row N, so deleting rows would give #REF!.
+2. Prospects rows 6–11: clear the typed columns (A–E, G–M, S–AB). Keep the formula columns F and N–R. Clear, never delete rows: Leaderboard row N reads Prospects row N, so deleting rows would give #REF!.
 3. Pre-clear inventory: read every Availability Log and Search Log row from 3 down; record the row count per prospect. If any row's Prospect is not one of the 6 demo prospects (Dewdrop Botanics, Kesar & Clay, FuelRoot Nutrition, Munchwise, Tinytoes Organics, Pawsome Pantry), stop and ask before clearing anything.
 4. Availability Log: clear A3:P (all rows from 3 down). Search Log: clear A3:Q. Header array formulas (Search Log R1:U1) stay. Afterwards confirm both logs hold only row 2 below the header.
 5. Availability Log row 2 prices: K2 "Rs 499" → 499, L2 "Rs 699" → 699, M2 "Rs 449" → 449.
