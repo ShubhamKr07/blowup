@@ -224,8 +224,103 @@ function validateRun(row, ctx) {
   return why;
 }
 
+var LIB_SHEET_RUN_COL = { "Availability Log": 16, "Competitor Availability Log": 17, "Search Log": 21 };
+
+function fail(error, details) { return { ok: false, error: error, details: details }; }
+
+function toRanges(tab, startRow, rows) {
+  var t = LIB_TABS[tab], offset = 0, out = [];
+  var endRow = startRow + rows.length - 1;
+  t.ranges.forEach(function (rg) {
+    var w = colIndex(rg[1]) - colIndex(rg[0]) + 1;
+    out.push({
+      range: "'" + tab + "'!" + rg[0] + startRow + ":" + rg[1] + endRow,
+      values: rows.map(function (r) { return r.slice(offset, offset + w); })
+    });
+    offset += w;
+  });
+  return out;
+}
+
+function planAppend(p) {
+  var t = LIB_TABS[p.tab];
+  if (!t) return fail("bad_request", "unknown tab " + p.tab);
+  if (!Array.isArray(p.rows) || p.rows.length < 1 || p.rows.length > 200) return fail("bad_request", "rows must hold 1-200 rows");
+  var bad = [];
+  p.rows.forEach(function (r, i) {
+    var why = validateRow(p.tab, r, p.ctx);
+    if (why.length) bad.push({ row: i, reasons: why });
+  });
+  if (bad.length) return fail("invalid_rows", bad);
+
+  var existing = {};
+  p.existingKeys.forEach(function (k) { existing[k] = true; });
+  var seen = {}, write = [], written = [], skipped = [];
+  for (var i = 0; i < p.rows.length; i++) {
+    var r = p.rows[i], k = String(r[t.keyIdx]);
+    if (existing[k] || seen[k]) {
+      if (p.tab === "Runs" && p.existingRuns[k] && !sameRun(p.existingRuns[k], r)) return fail("conflict", { runId: k });
+      skipped.push(k);
+      continue;
+    }
+    seen[k] = true; write.push(r); written.push(k);
+  }
+
+  if (p.tab === "Runs") {
+    for (var j = 0; j < write.length; j++) {
+      var n = p.runLogCounts[write[j][0]] || 0;
+      if (n < write[j][4]) return fail("incomplete_run", { runId: write[j][0], logRows: n, done: write[j][4] });
+    }
+  } else {
+    var add = {};
+    write.forEach(function (r) {
+      if (String(r[t.runIdx]).slice(0, 10) === p.today) add[r[6]] = (add[r[6]] || 0) + 1;
+    });
+    for (var pf in add) {
+      var now = p.todayCounts[pf] || 0;
+      if (now + add[pf] > p.dailyCap) return fail("over_cap", { platform: pf, today: now, adding: add[pf], cap: p.dailyCap });
+    }
+  }
+
+  var startRow = Math.max(t.firstRow, p.lastUsedRow + 1);
+  return { ok: true, written: written, skipped: skipped, startRow: startRow,
+    data: write.length ? toRanges(p.tab, startRow, write) : [] };
+}
+
+function sameRun(existingBG, row) {
+  for (var i = 0; i < 6; i++) if (String(existingBG[i]) !== String(row[i + 1])) return false;
+  return true;
+}
+
+function lastFilledRow(values) {
+  for (var i = values.length - 1; i >= 0; i--) {
+    if (values[i].some(function (v) { return v !== "" && v !== null && v !== undefined; })) return i + 1;
+  }
+  return 0;
+}
+
+function allEmpty(values) {
+  return values.every(function (r) { return r.every(function (v) { return v === "" || v === null || v === undefined; }); });
+}
+
+function countLogs(rowsByTab, today) {
+  var todayCounts = {}, runLogCounts = {};
+  LIB_LOG_TABS.forEach(function (tab) {
+    var rows = rowsByTab[tab] || [], col = LIB_SHEET_RUN_COL[tab];
+    for (var i = 1; i < rows.length; i++) {
+      var rid = String(rows[i][col] || "");
+      if (!rid) continue;
+      runLogCounts[rid] = (runLogCounts[rid] || 0) + 1;
+      if (rid.slice(0, 10) === today) todayCounts[rows[i][6]] = (todayCounts[rows[i][6]] || 0) + 1;
+    }
+  });
+  return { todayCounts: todayCounts, runLogCounts: runLogCounts };
+}
+
 if (typeof module !== "undefined") {
   module.exports = { LIB_TABS: LIB_TABS, LIB_READ_TABS: LIB_READ_TABS, LIB_LOG_TABS: LIB_LOG_TABS,
     compareHeaders: compareHeaders, isRunId: isRunId, colLetter: colLetter, colIndex: colIndex,
-    buildContext: buildContext, validateRow: validateRow };
+    buildContext: buildContext, validateRow: validateRow,
+    planAppend: planAppend, toRanges: toRanges, lastFilledRow: lastFilledRow, allEmpty: allEmpty,
+    countLogs: countLogs };
 }

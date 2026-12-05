@@ -158,3 +158,80 @@ test("a prospect name with a banned character is refused in Runs", () => {
   c.prospects["Bad*Name"] = Object.assign({}, c.prospects[FIX]);
   assert.match(L.validateRow("Runs", runRow({ 1: "Bad*Name" }), c).join(" | "), /banned character/);
 });
+
+function plan(over) {
+  return L.planAppend(Object.assign({ tab: "Availability Log", rows: [avRow()], ctx: ctx(), existingKeys: [],
+    existingRuns: {}, runLogCounts: {}, todayCounts: {}, today: "2026-12-05", dailyCap: 100, lastUsedRow: 12 }, over));
+}
+
+test("planAppend: one bad row writes nothing", () => {
+  const r = plan({ rows: [avRow(), avRow({ 10: "Rs 299" })] });
+  assert.equal(r.ok, false); assert.equal(r.error, "invalid_rows");
+  assert.equal(r.details.length, 1); assert.equal(r.details[0].row, 1);
+});
+
+test("planAppend: bad request sizes", () => {
+  assert.equal(plan({ rows: [] }).error, "bad_request");
+  assert.equal(plan({ rows: new Array(201).fill(avRow()) }).error, "bad_request");
+  assert.equal(plan({ tab: "Prospects" }).error, "bad_request");
+});
+
+test("planAppend: keys in the sheet and repeats in the batch are skipped", () => {
+  const k = avRow()[17];
+  const second = avRow({ 7: "Fixture Co Face Wash 100ml", 8: "N", 9: "", 10: "", 11: "", 14: "", 15: "",
+    17: key("Blinkit", "110017", "Fixture Co Face Wash 100ml") });
+  let r = plan({ rows: [avRow(), avRow(), second] });
+  assert.deepEqual(r.written, [k, second[17]]); assert.deepEqual(r.skipped, [k]);
+  r = plan({ rows: [avRow()], existingKeys: [k] });
+  assert.deepEqual(r.written, []); assert.deepEqual(r.skipped, [k]); assert.deepEqual(r.data, []);
+});
+
+test("planAppend: target row is after the last used row, never above the first data row", () => {
+  assert.equal(plan({ lastUsedRow: 12 }).startRow, 13);
+  assert.equal(plan({ lastUsedRow: 1 }).startRow, 3);
+  assert.equal(plan({ tab: "Runs", rows: [runRow()], runLogCounts: { [RID]: 5 }, lastUsedRow: 1 }).startRow, 2);
+  assert.equal(plan({ lastUsedRow: 1000 }).startRow, 1001);
+});
+
+test("planAppend: Search Log rows split into A:Q and V:W on the same rows", () => {
+  const r = plan({ tab: "Search Log", rows: [slRow()], lastUsedRow: 11 });
+  assert.deepEqual(r.data.map(d => d.range), ["'Search Log'!A12:Q12", "'Search Log'!V12:W12"]);
+  assert.equal(r.data[0].values[0].length, 17); assert.deepEqual(r.data[1].values[0], [RID, slRow()[18]]);
+});
+
+test("planAppend: over_cap only counts rows dated today", () => {
+  let r = plan({ todayCounts: { Blinkit: 100 } });
+  assert.equal(r.error, "over_cap"); assert.equal(r.details.platform, "Blinkit");
+  r = plan({ todayCounts: { Blinkit: 99 } }); assert.equal(r.ok, true);
+  r = plan({ todayCounts: { Blinkit: 100 }, today: "2026-12-06" }); assert.equal(r.ok, true);
+});
+
+test("planAppend: Runs row refused until its log rows exist", () => {
+  let r = plan({ tab: "Runs", rows: [runRow()], runLogCounts: { [RID]: 4 } });
+  assert.equal(r.error, "incomplete_run"); assert.deepEqual(r.details, { runId: RID, logRows: 4, done: 5 });
+  r = plan({ tab: "Runs", rows: [runRow()], runLogCounts: { [RID]: 5 } }); assert.equal(r.ok, true);
+});
+
+test("planAppend: repeated Run ID with the same values is skipped, different values conflict", () => {
+  const same = [FIX, "Delhi NCR", "6", "5", "0", "Partial"];
+  let r = plan({ tab: "Runs", rows: [runRow()], existingKeys: [RID], existingRuns: { [RID]: same } });
+  assert.deepEqual(r.skipped, [RID]);
+  r = plan({ tab: "Runs", rows: [runRow({ 4: 4 })], existingKeys: [RID], existingRuns: { [RID]: same } });
+  assert.equal(r.error, "conflict"); assert.equal(r.details.runId, RID);
+});
+
+test("lastFilledRow and allEmpty", () => {
+  assert.equal(L.lastFilledRow([["h", "h"], ["a", ""], ["", ""], ["", "x"], ["", ""]]), 4);
+  assert.equal(L.lastFilledRow([]), 0);
+  assert.equal(L.allEmpty([["", ""], [""]]), true);
+  assert.equal(L.allEmpty([["", "x"]]), false);
+});
+
+test("countLogs: today per platform and rows per Run ID", () => {
+  const av = [L.LIB_TABS["Availability Log"].headers, avRow().map(String),
+    avRow({ 6: "Zepto", 16: "2026-12-04 09:00" }).map(String)];
+  const sl = [L.LIB_TABS["Search Log"].headers, (() => { const r = new Array(25).fill(""); r[6] = "Blinkit"; r[21] = RID; return r; })()];
+  const out = L.countLogs({ "Availability Log": av, "Search Log": sl, "Competitor Availability Log": [] }, "2026-12-05");
+  assert.deepEqual(out.todayCounts, { Blinkit: 2 });
+  assert.deepEqual(out.runLogCounts, { [RID]: 2, "2026-12-04 09:00": 1 });
+});
