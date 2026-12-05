@@ -848,8 +848,11 @@ function setupOp() {
   if (bad) return bad;
   var c = readContextRows(ss);
   var counts = countLogs(logRows(ss), today());
+  var headers = {};
+  ALL_TABS.forEach(function (t) { headers[t] = "ok"; });
   return {
     ok: true,
+    headers: headers,
     settings: { window: ss.getRangeByName("WINDOW").getValue(), dailyCap: ss.getRangeByName("DAILY_CAP").getValue() },
     prospects: objects(LIB_READ_TABS["Prospects"].headers, c.prospects.filter(function (r) { return r[18] === "Ready for audit"; })),
     keywords: objects(LIB_READ_TABS["Keywords"].headers, c.keywords),
@@ -911,7 +914,7 @@ Apps Script web app bound to the live sheet. Spec: `docs/superpowers/specs/2026-
 - Push code: `cd bridge && clasp push -f`.
 - Redeploy keeping the same URL: `clasp deploy -i <deploymentId> -d "<what changed>"` (deployment ID: `clasp deployments`).
 - The secret lives only in Script properties (`BRIDGE_SECRET`, 32+ characters) and, for the smoke test, in `bridge/.env`. Rotate it there to revoke access.
-- Requests are POST JSON; the web app answers through a redirect, so clients must follow it (curl `-L`; on Android, re-issue as GET to the `Location`).
+- Requests are POST JSON. Apps Script runs `doPost`, then answers 302 to a googleusercontent URL that serves the result to a GET. Clients follow that redirect as GET (curl `-L` does; do not use `--post302`, which re-sends the POST and fails). On Android, read `Location` and GET it.
 ```
 
 - [ ] **Step 4: Commit.** `git add bridge/Code.js bridge/README.md && git commit -m "Bridge: Apps Script layer (doPost, setup, append) and README"`. Ledger: `M3a Task 4: complete (Code.js syntax ok, tests pass)`.
@@ -940,7 +943,9 @@ Hand-off points are marked **OWNER**. The controller asks for each in one messag
 **Interfaces:**
 - Consumes: deployed web app; `bridge/.env` (`BRIDGE_URL`, `BRIDGE_SECRET`).
 
-- [ ] **Step 1: Fixture competitor SKU.** Read `Prospects!AC6`. If blank, set it to `Test Rival Sunscreen 50g (fictional)` (connector `update_values`); this becomes part of the permanent fixture. Record which in the ledger.
+- [ ] **Step 1: Fixture competitor SKU.** Read `Prospects!A6`, `Prospects!AC4` and `Prospects!AC6`. Stop and report unless A6 is exactly `Test: Fixture Co (fictional)` and AC4 is exactly `Competitor SKU 1`. Then: AC6 already `Test Rival Sunscreen 50g (fictional)` → nothing to do; AC6 blank → set it to that value (connector `update_values`), which becomes part of the permanent fixture; anything else → stop and report. Record which in the ledger.
+
+- [ ] **Step 1b: Preflight the Run IDs.** The smoke test uses `2026-01-01 00:01` and `2026-01-01 00:59` (outside the 30-day window, so a leftover row cannot move any average, and not today, so the daily cap is untouched). Read Availability Log Q:Q, Competitor Availability Log R:R, Search Log V:V and Runs A:A (connector `get_values`). Stop and report if either Run ID appears anywhere; otherwise every row holding them after Step 3 is the smoke test's own.
 
 - [ ] **Step 2: Write the smoke script.** Create `scripts/bridge/smoke.sh` (executable):
 
@@ -948,18 +953,40 @@ Hand-off points are marked **OWNER**. The controller asks for each in one messag
 #!/usr/bin/env bash
 # Live smoke test for the sheet bridge. Uses only the test prospect.
 # Usage: scripts/bridge/smoke.sh [step]   steps: auth setup append resend invalid incomplete conflict all
-set -euo pipefail
+set -uo pipefail   # no -e: every step runs and failures are counted, so cleanup always follows
 cd "$(dirname "$0")/../.."
 set -a; . bridge/.env; set +a
 : "${BRIDGE_URL:?}"; : "${BRIDGE_SECRET:?}"
 FIX="Test: Fixture Co (fictional)"
-RID="${SMOKE_RUN_ID:-$(TZ=Asia/Kolkata date +%Y-%m-%d) 23:58}"
+RID="2026-01-01 00:01"
 RID2="${RID%:*}:59"
 TS="$(TZ=Asia/Kolkata date +%Y-%m-%d\ %H:%M:%S)"
 
 post() { curl -sSL -H 'Content-Type: application/json' --data-binary @- "$BRIDGE_URL"; }
 call() { python3 -c 'import json,os,sys; b=json.loads(sys.argv[1]); b.setdefault("secret", os.environ["BRIDGE_SECRET"]); print(json.dumps(b))' "$1" | post; }
-expect() { python3 -c 'import json,sys; r=json.loads(sys.stdin.read()); want=sys.argv[1]; got=r.get("error") or ("ok" if r.get("ok") else "?"); print(want, "->", got, json.dumps({k:v for k,v in r.items() if k in ("written","skipped","details","today","settings")})[:400]); sys.exit(0 if got==want else 1)' "$1"; }
+FAILFILE=$(mktemp)   # expect runs in a pipeline subshell (macOS bash 3.2), so failures go to a file
+# expect WANT [written=N] [skipped=N] [setup]  -- exits non-zero on any mismatch; caller counts it
+expect() {
+  python3 -c '
+import json, sys
+raw = sys.stdin.read()
+try: r = json.loads(raw)
+except Exception: print("FAIL not JSON:", raw[:200]); sys.exit(1)
+want, checks = sys.argv[1], sys.argv[2:]
+got = r.get("error") or ("ok" if r.get("ok") else "?")
+bad = [] if got == want else ["status " + got]
+for c in checks:
+    if c == "setup":
+        if r.get("settings") != {"window": 30, "dailyCap": 100}: bad.append("settings %s" % r.get("settings"))
+        if any(h != "ok" for h in r.get("headers", {"-": "missing"}).values()): bad.append("headers %s" % r.get("headers"))
+        if any(p.get("Brand") == "Test: Fixture Co (fictional)" for p in r.get("prospects", [])): bad.append("fixture listed")
+        if not isinstance(r.get("today"), dict): bad.append("today missing")
+    else:
+        k, n = c.split("=")
+        if len(r.get(k, [])) != int(n): bad.append("%s %d != %s" % (k, len(r.get(k, [])), n))
+print("PASS" if not bad else "FAIL", want, bad, json.dumps({k: v for k, v in r.items() if k in ("written", "skipped", "details")})[:300])
+sys.exit(1 if bad else 0)' "$@" || echo x >> "$FAILFILE"
+}
 k() { printf '%s|%s|%s|%s|%s' "$1" Blinkit 110017 "$2" "$FIX"; }
 
 AV=$(python3 - "$RID" "$TS" "$FIX" "$(k "$RID" 'Fixture Co Sunscreen SPF 50 50g')" "$(k "$RID" 'Fixture Co Face Wash 100ml')" <<'PY'
@@ -989,17 +1016,18 @@ step="${1:-all}"
 run() { [ "$step" = all ] || [ "$step" = "$1" ]; }
 
 if run auth;  then echo '{"secret":"wrong-secret-wrong-secret-wrong-secret","op":"setup"}' | post | expect unauthorized; fi
-if run setup; then call '{"op":"setup"}' | expect ok; fi
+if run setup; then call '{"op":"setup"}' | expect ok setup; fi
 if run append; then
-  app "Availability Log" "$AV" | expect ok
-  app "Competitor Availability Log" "$CAL" | expect ok
-  app "Search Log" "$SL" | expect ok
-  app "Runs" "$RUN" | expect ok
+  app "Availability Log" "$AV" | expect ok written=2 skipped=0
+  app "Competitor Availability Log" "$CAL" | expect ok written=1 skipped=0
+  app "Search Log" "$SL" | expect ok written=2 skipped=0
+  app "Runs" "$RUN" | expect ok written=1 skipped=0
 fi
 if run resend; then
-  for t in "Availability Log:$AV" "Competitor Availability Log:$CAL" "Search Log:$SL" "Runs:$RUN"; do
-    app "${t%%:*}" "${t#*:}" | expect ok
-  done
+  app "Availability Log" "$AV" | expect ok written=0 skipped=2
+  app "Competitor Availability Log" "$CAL" | expect ok written=0 skipped=1
+  app "Search Log" "$SL" | expect ok written=0 skipped=2
+  app "Runs" "$RUN" | expect ok written=0 skipped=1
 fi
 if run invalid; then
   BAD=$(echo "$AV" | python3 -c 'import json,sys; r=json.load(sys.stdin); r[0][10]="Rs 299"; print(json.dumps(r))')
@@ -1011,20 +1039,20 @@ fi
 if run conflict; then
   app "Runs" "$(python3 -c 'import json,sys; print(json.dumps([[sys.argv[1],sys.argv[2],"Delhi NCR",6,4,0,"Partial"]]))' "$RID" "$FIX")" | expect conflict
 fi
-echo "run id: $RID"
+FAILS=$(wc -l < "$FAILFILE" | tr -d ' '); rm -f "$FAILFILE"
+echo "run id: $RID; failures: $FAILS"
+exit $(( FAILS > 0 ))
 ```
 
-The resend step must show every key under `skipped` and none under `written`; check the printed JSON.
-
-- [ ] **Step 3: Run it.** `SMOKE_RUN_ID="<today> 23:58" scripts/bridge/smoke.sh all` (pick the date once and reuse it for later steps). Expected, in order: `unauthorized`, `ok` (settings window 30, dailyCap 100; no prospect named `Test: Fixture Co (fictional)` in the output — add a python check if the printed slice is truncated), four `ok` with `written` keys, four `ok` with only `skipped` keys, `invalid_rows`, `incomplete_run`, `conflict`.
+- [ ] **Step 3: Run it.** `scripts/bridge/smoke.sh all`. Expected: 15 `PASS` lines (unauthorized; setup with headers, settings 30/100, today, fixture absent; four appends with exact written counts; four resends with only skipped; invalid_rows; incomplete_run; conflict), `failures: 0`, exit 0. Whatever the result, go on to Step 4 and Step 5: cleanup is never skipped.
 
 - [ ] **Step 4: Check the sheet (connector).** For the four tabs read the new rows:
-  - Availability Log rows 13–14, Competitor Availability Log row 3 (firstRow is 3 for every log; row 2 stays empty there), Search Log rows 12–13, Runs row 7: values as sent.
+  - Find the new rows by Run ID `2026-01-01 00:01`: expect 2 in Availability Log (directly after its last used row), 1 in Competitor Availability Log (row 3; firstRow is 3 for every log), 2 in Search Log, 1 in Runs; values as sent.
   - `get_spreadsheet` `userEnteredValue` on the Run ID, PIN and Timestamp cells of those rows: `stringValue`, not `numberValue`.
-  - Search Log R12:U13 and X12:Y13, Availability Log S13:T14: computed, no `#ERROR!`/`#VALUE!`. Runs H7:J7: a date, `Partial`, blank.
+  - the new rows' Search Log R:U and X:Y and Availability Log S:T: computed, no `#ERROR!`/`#VALUE!`. the new Runs row's H:J: a date, `Partial`, blank.
 
-- [ ] **Step 5: Cleanup (connector).** Delete exactly the rows added in Step 3, found by Run ID `<RID>` (Availability Log Q, Competitor Availability Log R, Search Log V, Runs A), with `deleteDimension` per tab, highest row first. Then confirm:
-  - no cell in those columns contains `<RID>`;
+- [ ] **Step 5: Cleanup (connector).** Delete only rows whose Run ID is `2026-01-01 00:01` **and** whose Prospect is `Test: Fixture Co (fictional)` (Availability Log Q and C, Competitor Availability Log R and C, Search Log V and C, Runs A and B), with `deleteDimension` per tab, highest row first. Step 1b proved no other row held that Run ID. Then confirm:
+  - no cell in those columns contains `2026-01-01 00:01` or `2026-01-01 00:59`;
   - Runs I2:I6 `Complete, Complete, Complete, Complete, Partial`, J2:J6 blank, row 7 empty;
   - Scorecard AE39 `22`, D5 `Average`; Leaderboard B6 blank; Prospects S6 `Test fixture`.
 
@@ -1037,3 +1065,13 @@ The resend step must show every key under `skipped` and none under `written`; ch
 - Spec 2.1 `setup`: Task 4 `setupOp` (headers, schema, settings, prospects filter, keywords, regions, today). 2.2 steps 1–7: `appendOp` + `planAppend`. 2.3 rules: Task 2. Section 3 layout: Tasks 1, 4. Section 4 deploy: Task 5. Section 5 tests: Tasks 1–3 (unit), Task 6 (smoke 1–8).
 - `existingKeys` for Search Log come from sheet column W (index 22), while request rows hold the key at index 18: handled in `appendOp` (`sheetKeyCol`).
 - Competitor Availability Log has no formula columns, so its `formulaCells` is empty.
+
+## Codex plan review (2026-12-05)
+
+- Accepted:
+  - Smoke cleanup safety: fixed past Run ID, preflight absence check, delete by Run ID and Prospect, no `set -e`, cleanup always runs.
+  - Guard on the AC6 fixture write.
+  - `setup` returns `headers`.
+  - Machine-checked smoke assertions: exact written/skipped counts; setup settings, headers and fixture absence.
+- Rejected, display values break identity: on the live sheet every existing Run ID and Check key is stored as text (`stringValue`, checked 2026-12-05). Dedupe keys on the text Check key column. The sheet's own Runs I rule reads Run IDs with `TO_TEXT`, which is the display value.
+- Rejected, keep POST across redirect: Apps Script runs `doPost` before it sends the 302. The redirect target only serves the result, and only to a GET. `--post302` would break the call. The README now says this.
