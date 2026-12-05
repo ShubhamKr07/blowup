@@ -269,13 +269,13 @@
 
 - [ ] **Step 1: Prove the replacement syntax on one cell.** `update_spreadsheet`:
   ```json
-  [{"findReplace":{"find":"('Availability Log'!\\$G:\\$G,(\"[^\"]*\"|\\$?[A-Z]+\\$?[0-9]+))","replacement":"$1,'Availability Log'!$T:$T,\"Y\"","range":{"sheetId":1543502750,"startRowIndex":5,"endRowIndex":6,"startColumnIndex":7,"endColumnIndex":8},"searchByRegex":true,"includeFormulas":true,"matchCase":true}}]
+  [{"findReplace":{"find":"('Availability Log'!\\$G:\\$G,(\"[^\"]*\"|\\$?[A-Z]+\\$?[0-9]+))","replacement":"$1,'Availability Log'!$$T:$$T,\"Y\"","range":{"sheetId":1543502750,"startRowIndex":5,"endRowIndex":6,"startColumnIndex":7,"endColumnIndex":8},"searchByRegex":true,"includeFormulas":true,"matchCase":true}}]
   ```
-  Read the H6 formula back (get_spreadsheet, fields userEnteredValue). Expected: both COUNTIFS now read `…'Availability Log'!$G:$G,"*",'Availability Log'!$T:$T,"Y",'Availability Log'!$I:$I,…`. If H6 instead contains a literal `$1`, restore H6 from row 7's formula with the row number changed (`update_formulas`) and use the fallback in Step 2b. If Sheets rejects the request, or H6 reads with the `$` of `$T:$T` missing or mangled, restore H6 the same way and retry Step 1 with every literal `$` in the replacement escaped as `\$` (`$1,'Availability Log'!\$T:\$T,"Y"`); if that works, escape the literal `$` signs the same way in Step 2a and in Task 7 Step 2 (never the `$1`/`$3` group references).
+  Read the H6 formula back (get_spreadsheet, fields userEnteredValue). Expected: both COUNTIFS now read `…'Availability Log'!$G:$G,"*",'Availability Log'!$T:$T,"Y",'Availability Log'!$I:$I,…`. If H6 instead contains a literal `$1`, restore H6 from row 7's formula with the row number changed (`update_formulas`) and use the fallback in Step 2b. Sheets findReplace reads `$` followed by a letter as a group reference and returns "Internal error encountered" for `$T:$T` (also for `\$T`); write every literal `$` in a replacement as `$$` (verified: `$1,'Availability Log'!$$T:$$T,"Y"`). Group references `$1`/`$3` stay single.
 
 - [ ] **Step 2a: Replace across the tab.** `update_spreadsheet` with two requests, scope `"sheetId":1543502750`. The `find`/`replacement` strings below are the raw regex text; JSON-escape them (`\` → `\\`, `"` → `\"`) as in Step 1. Any Platform pair not followed by another range of the same log is left untouched by this guard, and the Step 3 checker will list it:
-  - Availability: the same `find` as Step 1 but with a negative guard so H6 is not done twice: `find` = `('Availability Log'!\$G:\$G,("[^"]*"|\$?[A-Z]+\$?[0-9]+))(,'Availability Log'!\$[A-P])` and `replacement` = `$1,'Availability Log'!$T:$T,"Y"$3`. (Every Platform pair on this tab is followed by another `'Availability Log'!` range in columns A–P, or, in H6 after Step 1, by `$T:$T`; the trailing group's `[A-P]` skips the already-done ones. Sheets regex has no lookahead.)
-  - Search: `find` = `('Search Log'!\$G:\$G,("[^"]*"|\$?[A-Z]+\$?[0-9]+))(,'Search Log'!\$[A-U])`, `replacement` = `$1,'Search Log'!$Y:$Y,"Y"$3`.
+  - Availability: the same `find` as Step 1 but with a negative guard so H6 is not done twice: `find` = `('Availability Log'!\$G:\$G,("[^"]*"|\$?[A-Z]+\$?[0-9]+))(,'Availability Log'!\$[A-P])` and `replacement` = `$1,'Availability Log'!$$T:$$T,"Y"$3`. (Every Platform pair on this tab is followed by another `'Availability Log'!` range in columns A–P, or, in H6 after Step 1, by `$T:$T`; the trailing group's `[A-P]` skips the already-done ones. Sheets regex has no lookahead.)
+  - Search: `find` = `('Search Log'!\$G:\$G,("[^"]*"|\$?[A-Z]+\$?[0-9]+))(,'Search Log'!\$[A-U])`, `replacement` = `$1,'Search Log'!$$Y:$$Y,"Y"$3`.
   All with `searchByRegex:true, includeFormulas:true, matchCase:true`.
 
 - [ ] **Step 2b (fallback only if Step 1 showed a literal `$1`):** fetch `Leaderboard!A6:AM6` formulas, apply in Python `re.sub(r"('Availability Log'!\$G:\$G,(?:\"[^\"]*\"|\$?[A-Z]+\$?[0-9]+))", r"\1,'Availability Log'!$T:$T,\"Y\"", f)` and the Search equivalent with `'Search Log'!$Y:$Y`, write row 6 back with `update_formulas`, then copy row 6 to rows 7–55 with `{"copyPaste":{"source":{"sheetId":1543502750,"startRowIndex":5,"endRowIndex":6,"startColumnIndex":0,"endColumnIndex":39},"destination":{"sheetId":1543502750,"startRowIndex":6,"endRowIndex":55,"startColumnIndex":0,"endColumnIndex":39},"pasteType":"PASTE_FORMULA"}}` (rows 7–55 were verified to follow row 6 exactly).
@@ -333,8 +333,8 @@
   ```
 
 - [ ] **Step 2: Replace across the tab.** `update_spreadsheet`, scope `"sheetId":2040237286`, `searchByRegex:true, includeFormulas:true, matchCase:true`:
-  - `find` `('Availability Log'!\$G:\$G,("[^"]*"|\$?[A-Z]+\$?[0-9]+))(,'Availability Log'!\$[A-P])`, `replacement` `$1,'Availability Log'!$Q:$Q,RUNSEL,'Availability Log'!$T:$T,AVGSEL$3`
-  - `find` `('Search Log'!\$G:\$G,("[^"]*"|\$?[A-Z]+\$?[0-9]+))(,'Search Log'!\$[A-U])`, `replacement` `$1,'Search Log'!$V:$V,RUNSEL,'Search Log'!$Y:$Y,AVGSEL$3`
+  - `find` `('Availability Log'!\$G:\$G,("[^"]*"|\$?[A-Z]+\$?[0-9]+))(,'Availability Log'!\$[A-P])`, `replacement` `$1,'Availability Log'!$$Q:$$Q,RUNSEL,'Availability Log'!$$T:$$T,AVGSEL$3`
+  - `find` `('Search Log'!\$G:\$G,("[^"]*"|\$?[A-Z]+\$?[0-9]+))(,'Search Log'!\$[A-U])`, `replacement` `$1,'Search Log'!$$V:$$V,RUNSEL,'Search Log'!$$Y:$$Y,AVGSEL$3`
   (If Task 6 needed the fallback, use the same Python `re.sub` per cell here, with these suffixes, over rows 39, 43–45 and 49–62.)
 
 - [ ] **Step 3: Run the checker.** Fetch formulas for `Scorecard!A1:AJ80`, then `python3 scripts/sheet/check_criteria.py <path> Scorecard scorecard`. Expected: `Scorecard: 342 cells with log aggregates, 0 wrong`, exit 0. (Before: 612 wrong calls.)
