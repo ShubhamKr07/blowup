@@ -28,7 +28,8 @@ Spec: `docs/superpowers/specs/2026-12-07-category-sweep-design.md` (approved 202
 
 1. **Calibration was done while writing this plan** (spec section 7 put it first in the build). Findings are in Task 1 and the six real screens are the test fixtures.
 2. **Fallback results fail the PIN.** Blinkit never shows an empty list: for a query it has nothing for, it shows "Showing results for ..." with other products. The sweep treats that banner as Failed ("Blinkit showed other products"). The spec did not cover it.
-3. **Short lists are always Partial.** No end-of-list screen exists for a generic keyword (Blinkit keeps filling with related products), so the spec's "Complete when the list ended" case never applies; any read under N slots is Partial.
+3. **Cut cards are read, with rules (spec section 4 revised).** On the tablet a screen often holds only one whole row, so whole cards alone cannot link two screens. Cut cards (over 300 px visible) take part in row matching; a slot's name, size and price come from the card description, which is complete even when cut; its Ad badge always comes from a sighting with the card's top in view (only a screen's first row can be top-cut, and it is always in the overlap); a first screen that starts cut stops the read.
+4. **Short lists are always Partial.** No end-of-list screen exists for a generic keyword (Blinkit keeps filling with related products), so the spec's "Complete when the list ended" case never applies; any read under N slots is Partial.
 
 ## File map
 
@@ -152,12 +153,12 @@ Add a sheet `Sweep Board`.
 - A13:
 
 ```
-=LET(rid,$B$1, run,'Sweep Log'!V2:V, pin,'Sweep Log'!F2:F, br,'Sweep Log'!Q2:Q, slot,'Sweep Log'!J2:J, ad,'Sweep Log'!O2:O, rd,'Sweep Log'!S2:S, catc,'Sweep Log'!H2:H,
- cat, IFERROR(INDEX(FILTER(catc, run=rid),1),""),
+=LET(rid,$B$1, run,'Sweep Log'!V2:V, pin,'Sweep Log'!F2:F, br,'Sweep Log'!Q2:Q, slot,'Sweep Log'!J2:J, ad,'Sweep Log'!O2:O, rd,'Sweep Log'!S2:S,
+ cat, IFERROR(INDEX(FILTER(Keywords!A4:A, LOWER(Keywords!B4:B)=LOWER($B$2), Keywords!C4:C="Generic", Keywords!D4:D="", Keywords!E4:E="Y"),1),""),
  comp, IFERROR(UNIQUE(FILTER(pin, run=rid, rd="Complete")),"-"),
  roster, IFERROR(FILTER(Brands!B2:B, Brands!C2:C=cat, Brands!B2:B<>""),"-"),
  seen, IFERROR(FILTER(br, run=rid, LEFT(br,1)<>"("),"-"),
- b, UNIQUE(FILTER(VSTACK(roster,seen), VSTACK(roster,seen)<>"-")),
+ b, IFERROR(UNIQUE(FILTER(VSTACK(roster,seen), VSTACK(roster,seen)<>"-")),""),
  org, MAP(b, LAMBDA(x, IFERROR(COUNTUNIQUE(FILTER(pin, run=rid, rd="Complete", br=x, ad="N")),0))),
  borg, MAP(b, LAMBDA(x, IFERROR(MIN(FILTER(slot, run=rid, rd="Complete", br=x, ad="N")),""))),
  pres, MAP(b, LAMBDA(x, IFERROR(COUNTUNIQUE(FILTER(pin, run=rid, rd="Complete", br=x)),0))),
@@ -168,7 +169,9 @@ Add a sheet `Sweep Board`.
  sp, MAP(b, LAMBDA(x, COUNTIFS(run,rid,br,x,ad,"Y"))),
  tot, MAP(b, LAMBDA(x, COUNTIFS(run,rid,br,x))),
  share, MAP(sp, tot, LAMBDA(s,t, IF(t=0,"",s/t))),
- IF(rid="","Pick a sweep run in B1", SORT(HSTACK(b, org, borg, pres, ncomp, best, avg, notseen, sp, tot, share), 2, FALSE, 4, FALSE, 7, TRUE)))
+ IF(rid="","Pick a sweep run in B1",
+  IF(AND(ROWS(b)=1, INDEX(b,1,1)=""), "No brands for this run: add the category's brands to the Brands tab",
+  SORT(HSTACK(b, org, borg, pres, ncomp, best, avg, notseen, sp, tot, share), 2, FALSE, 4, FALSE, 7, TRUE))))
 ```
 
 Format K13:K as percent.
@@ -194,6 +197,8 @@ Pick `2000-01-01 00:00` in B1 and expect:
 - Every other roster brand listed with 0.
 - Brands E2 lists the `(unmapped)` product.
 
+Then check the all-failed case: set the temporary Runs row to `3 | 0 | 3 | Complete` and clear the 6 Sweep Log rows' Run ID (V) so no row matches. Expect: B5 = 0, B6 = 0, B7 = 3, and the table lists every roster brand of Beauty & personal care with 0 (the category comes from Keywords, not from the rows).
+
 Fix any formula that disagrees (record the fixed formula in the progress ledger), then delete the 6 rows and the Runs row (check each holds Run ID `2000-01-01 00:00` first) and set B1 back to blank.
 
 ---
@@ -205,7 +210,7 @@ Fix any formula that disagrees (record the fixed formula in the progress ledger)
 - Test: `bridge/test/lib.test.js`
 
 **Interfaces:**
-- Produces: `buildContext(prospectRows, regionRows, keywordRows, topN)` (ctx gains `pins[pin] = {region, area, search}` and `topN`); `LIB_TABS["Sweep Log"]` (width 23, keyIdx 22, runIdx 21); `LIB_READ_TABS["Brands"]`; setup reply gains `brands: [{Alias, Brand, Category}]`; Runs accepts `Sweep: <keyword>`.
+- Produces: `buildContext(prospectRows, regionRows, keywordRows, topN)` (ctx gains `pins["<region>|<PIN>"] = {area, search}` and `topN`); `LIB_TABS["Sweep Log"]` (width 23, keyIdx 22, runIdx 21); `LIB_READ_TABS["Brands"]`; setup reply gains `brands: [{Alias, Brand, Category}]`; Runs accepts `Sweep: <keyword>`.
 
 - [ ] **Step 1: Apply the tests first and watch them fail**
 
@@ -262,7 +267,7 @@ index 149eeb8..275b2f8 100644
      var sheetKeyCol = tab === "Search Log" ? colIndex("W") : t.keyIdx;
      var existingKeys = full.slice(1).map(function (r) { return r[sheetKeyCol]; }).filter(Boolean);
 diff --git a/bridge/Lib.js b/bridge/Lib.js
-index 11bb31e..69903af 100644
+index 11bb31e..ee10765 100644
 --- a/bridge/Lib.js
 +++ b/bridge/Lib.js
 @@ -30,10 +30,18 @@ var LIB_TABS = {
@@ -312,7 +317,7 @@ index 11bb31e..69903af 100644
    regionRows.forEach(function (r) {
      if (!r[0] || !r[3]) return;
      (ctx.regions[r[0]] = ctx.regions[r[0]] || {})[String(r[3])] = r[1];
-+    ctx.pins[String(r[3])] = { region: r[0], area: r[4], search: r[6] === "Y" };
++    ctx.pins[r[0] + "|" + String(r[3])] = { area: r[4], search: r[6] === "Y" }; // by region and PIN
    });
    keywordRows.forEach(function (r) {
      if (!r[1]) return;
@@ -343,7 +348,7 @@ index 11bb31e..69903af 100644
 +  var kws = sweepKeywords(ctx, row[2]);
 +  if (!kws.length) why.push(row[2] + " is not an active generic keyword for all prospects of a category");
 +  else if (!kws.some(function (k) { return k.category === row[7]; })) why.push(row[2] + " is not a keyword of " + row[7]);
-+  var region = ctx.regions[row[3]], pin = ctx.pins[String(row[5])];
++  var region = ctx.regions[row[3]], pin = ctx.pins[row[3] + "|" + String(row[5])];
 +  if (!region) why.push("unknown region " + row[3]);
 +  else if (typeof row[5] !== "string" || !/^\d{6}$/.test(row[5])) why.push("PIN code must be 6 digits as text");
 +  else if (!(row[5] in region)) why.push("PIN " + row[5] + " is not in " + row[3]);
@@ -408,7 +413,7 @@ index 11bb31e..69903af 100644
  function fail(error, details) { return { ok: false, error: error, details: details }; }
  
 diff --git a/bridge/test/lib.test.js b/bridge/test/lib.test.js
-index d2cb3b0..af2f022 100644
+index d2cb3b0..ff16291 100644
 --- a/bridge/test/lib.test.js
 +++ b/bridge/test/lib.test.js
 @@ -25,6 +25,11 @@ test("write tabs carry the headers recorded after milestone 2", () => {
@@ -432,7 +437,7 @@ index d2cb3b0..af2f022 100644
  }
  const RID = "2026-12-05 09:00";
  function key(platform, pin, item) { return [RID, platform, pin, item, FIX].join("|"); }
-@@ -264,3 +269,101 @@ test("planAppend: the same Run ID twice in one request with different values con
+@@ -264,3 +269,109 @@ test("planAppend: the same Run ID twice in one request with different values con
    r = plan({ tab: "Runs", rows: [runRow(), runRow()], runLogCounts: { [RID]: 5 } });
    assert.deepEqual(r.written, [RID]); assert.deepEqual(r.skipped, [RID]);
  });
@@ -492,8 +497,16 @@ index d2cb3b0..af2f022 100644
 +
 +test("sweep: a PIN with Search checks = N is refused", () => {
 +  const c = ctx();
-+  c.pins["110017"].search = false;
++  c.pins["Delhi NCR|110017"].search = false;
 +  assert.match(L.validateRow("Sweep Log", swRow(), c).join(" | "), /Search checks = N/);
++});
++
++test("sweep: PIN details are read for the row's region, not another region with the same PIN", () => {
++  const c = L.buildContext([],
++    [["Delhi NCR", "Delhi", "Tier 1", "110017", "Malviya Nagar / Saket", "Y", "Y", "", "", "", ""],
++     ["Mumbai", "Mumbai", "Tier 1", "110017", "Elsewhere", "Y", "N", "", "", "", ""]],
++    [["Beauty & personal care", "sunscreen", "Generic", "", "Y", "Medium"]], 10);
++  assert.equal(L.validateRow("Sweep Log", swRow(), c).join(" | "), "");
 +});
 +
 +test("sweep: Slot follows TOPN", () => {
@@ -559,7 +572,7 @@ index 61f360b..2bad60c 100644
 
 - [ ] **Step 4: Run the tests**
 
-Run: `cd bridge && node --test`. Expected: `ℹ pass 30`, `ℹ fail 0`. Run `node --check bridge/Code.js`. Expected: no output.
+Run: `cd bridge && node --test`. Expected: `ℹ pass 31`, `ℹ fail 0`. Run `node --check bridge/Code.js`. Expected: no output.
 
 - [ ] **Step 5: Commit**
 
@@ -775,10 +788,10 @@ index 549e314..da3573f 100644
 +}
 diff --git a/android/app/src/main/java/com/shubhamkr/blowup/Sweep.kt b/android/app/src/main/java/com/shubhamkr/blowup/Sweep.kt
 new file mode 100644
-index 0000000..dd2344b
+index 0000000..954d06f
 --- /dev/null
 +++ b/android/app/src/main/java/com/shubhamkr/blowup/Sweep.kt
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,115 @@
 +package com.shubhamkr.blowup
 +
 +import java.text.Normalizer
@@ -806,18 +819,24 @@ index 0000000..dd2344b
 +    val count get() = rows.sumOf { it.size }
 +
 +    /**
-+     * Adds a screen: its first rows must repeat the last rows read, by (name, size) in order, in exactly one way.
++     * Adds a screen: its first rows must repeat the last rows read, card by card, in exactly one way. Cards match on
++     * name and size, and on the Ad badge when both sightings show the card's top (a top-cut card may have lost it).
 +     * No fit is LOST, several fits are AMBIGUOUS; nothing is guessed. A screen with no new rows is NO_PROGRESS.
++     * Only the first row of a screen can be top-cut and it is always part of the overlap, so every slot's Ad badge
++     * comes from a sighting with its top in view; a first screen that starts cut is LOST.
 +     */
 +    fun join(screen: List<List<Seen>>): Join {
 +        if (screen.isEmpty()) return Join.NO_PROGRESS
 +        if (rows.isEmpty()) {
++            if (screen.flatten().any { it.topCut }) return Join.LOST
 +            screen.forEach { rows += it.toMutableList() }
 +            return Join.ADDED
 +        }
-+        fun sig(r: List<Seen>) = r.map { it.card.name to it.card.size }
++        fun same(a: Seen, b: Seen) = a.card.name == b.card.name && a.card.size == b.card.size &&
++            (a.topCut || b.topCut || a.card.ad == b.card.ad)
++        fun same(a: List<Seen>, b: List<Seen>) = a.size == b.size && a.indices.all { same(a[it], b[it]) }
 +        val fits = (1..minOf(rows.size, screen.size)).filter { k ->
-+            (0 until k).all { i -> sig(rows[rows.size - k + i]) == sig(screen[i]) }
++            (0 until k).all { i -> same(rows[rows.size - k + i], screen[i]) }
 +        }
 +        if (fits.isEmpty()) return Join.LOST
 +        if (fits.size > 1) return Join.AMBIGUOUS
@@ -890,10 +909,10 @@ index 0000000..dd2344b
 +data class SweepRead(val slots: List<Card>, val complete: Boolean, val note: String)
 diff --git a/android/app/src/test/java/com/shubhamkr/blowup/SweepTest.kt b/android/app/src/test/java/com/shubhamkr/blowup/SweepTest.kt
 new file mode 100644
-index 0000000..d499c16
+index 0000000..a847141
 --- /dev/null
 +++ b/android/app/src/test/java/com/shubhamkr/blowup/SweepTest.kt
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,174 @@
 +package com.shubhamkr.blowup
 +
 +import org.json.JSONArray
@@ -964,6 +983,24 @@ index 0000000..d499c16
 +        assertEquals(Join.ADDED, s.join(listOf(row("X", "Y", "Z", cut = true), row("X", "Q", "R"))))
 +        assertEquals(listOf("A", "B", "C", "X", "Y", "Z", "X", "Q", "R"), s.take(10).map { it.name })
 +        assertEquals(listOf(true, true, true, false), s.take(10).subList(3, 7).map { it.ad }) // badge kept from the uncut sighting
++    }
++
++    @Test
++    fun rowsThatDifferOnlyByTheAdBadgeDoNotJoin() {
++        val s = Slots()
++        s.join(listOf(row("A", "B", "C"), row("X", "Y", "Z", ad = true)))
++        // The ad row scrolled away; the organic copy of the same products must not be taken for it.
++        assertEquals(Join.LOST, s.join(listOf(row("X", "Y", "Z"), row("D", "E", "F"))))
++        val t = Slots()
++        t.join(listOf(row("A", "B", "C"), row("X", "Y", "Z", ad = true)))
++        // The same ad row seen cut at the top (badge hidden) still joins.
++        assertEquals(Join.ADDED, t.join(listOf(row("X", "Y", "Z", cut = true), row("D", "E", "F"))))
++    }
++
++    @Test
++    fun aFirstScreenThatStartsCutIsLost() {
++        assertEquals(Join.LOST, Slots().join(listOf(row("A", "B", "C", cut = true), row("D", "E", "F"))))
++        assertEquals(Join.LOST, Slots().join(screenRows(screen("n6"))))
 +    }
 +
 +    @Test
@@ -1054,7 +1091,7 @@ index 0000000..d499c16
 
 - [ ] **Step 4: Run the tests and the bridge row check**
 
-Run: `cd android && ./gradlew testDebugUnitTest assembleDebug`. Expected: BUILD SUCCESSFUL, 42 tests, 0 failures (32 existing + 10 in SweepTest).
+Run: `cd android && ./gradlew testDebugUnitTest assembleDebug`. Expected: BUILD SUCCESSFUL, 44 tests, 0 failures (32 existing + 12 in SweepTest).
 Run: `node scripts/bridge/check_rows.js android/app/build/sweep-rows-sample.json` (needs Task 3; if Task 3 is not merged yet, run it after). Expected: `3 rows, 0 refused`. And `node scripts/bridge/check_rows.js android/app/build/rows-sample.json`: `7 rows, 0 refused`.
 
 - [ ] **Step 5: Commit**
@@ -1303,7 +1340,7 @@ index 0000000..3f24aea
 
 - [ ] **Step 2: Build and run all tests**
 
-Run: `cd android && ./gradlew testDebugUnitTest assembleDebug`. Expected: BUILD SUCCESSFUL, 42 tests, 0 failures.
+Run: `cd android && ./gradlew testDebugUnitTest assembleDebug`. Expected: BUILD SUCCESSFUL, 44 tests, 0 failures.
 
 - [ ] **Step 3: Commit**
 
@@ -1347,7 +1384,7 @@ Pick the run in Sweep Board B1. Report the top brands by organic presence, their
 
 ### Task 8: final review, merge and push
 
-- [ ] Codex adversarial review of the branch, in the background (`--base main`), with a 30-minute `perl -e 'alarm 1800; exec @ARGV'` guard. Fix the warranted findings (failing unit test first where the fault is in a pure unit), re-run 42 JVM tests, `node --test`, both `check_rows` samples and `assembleDebug`.
+- [ ] Codex adversarial review of the branch, in the background (`--base main`), with a 30-minute `perl -e 'alarm 1800; exec @ARGV'` guard. Fix the warranted findings (failing unit test first where the fault is in a pure unit), re-run 44 JVM tests, `node --test`, both `check_rows` samples and `assembleDebug`.
 - [ ] Merge `m3b-blinkit-pilot` into `main` and push (owner approved "Merge to main and push" for milestone 3b).
 
 ---
@@ -1355,5 +1392,14 @@ Pick the run in Sweep Board B1. Report the top brands by organic presence, their
 ## Self-review
 
 - Spec coverage: planning (Task 4 sweepPlan, Task 5 screen), slot reading and joining (Task 4), PIN outcomes (Task 4 SweepRead + Task 5 states), Sweep Log and Runs bridge contract (Task 3), Brands roster and resolution (Tasks 2, 4), Sweep Board with organic sort (Task 2), testing (Tasks 3-4, 7), calibration (Task 1).
-- Every code step carries the exact patch verified on 2026-12-07 in a scratch checkout: Task 3 alone gives 30/30 bridge tests; Task 3 + Task 4 give 42/42 JVM tests and both row samples pass the bridge; Task 5 on top builds clean.
+- Every code step carries the exact patch verified on 2026-12-07 in a fresh checkout: Task 3 alone gives 31/31 bridge tests; Tasks 3-5 applied in order give 44/44 JVM tests, a clean `assembleDebug`, and both row samples pass the bridge.
 - Names match across tasks: `SweepPlan`, `sweepPlan`, `sweepKeywords`, `SweepRead`, `sweepRows`, `SWEEP`, `startSweep`, `buildContext(..., topN)`.
+
+## Codex plan review (2026-12-07) and what changed
+
+| Finding | Change |
+|---|---|
+| High: clipped cards emitted as slots, against the spec's whole-card rule | Kept by design, with rules, and the spec now says so (Deviation 3). Added: a first screen that starts cut is LOST; test `aFirstScreenThatStartsCutIsLost` (synthetic and the real n6 screen). |
+| High: row matching ignores the Ad badge | Cards match on the badge whenever both sightings show the card's top; test `rowsThatDifferOnlyByTheAdBadgeDoNotJoin`. (Putting the badge in the signature unconditionally would break every overlap, since top-cut cards lose it.) |
+| Medium: board breaks when every PIN fails | The category now comes from Keywords for the run's keyword; a run with no brands shows a message; Task 2 step 5 checks the all-failed case. |
+| Medium: PIN details keyed by PIN only | `ctx.pins` is keyed by region and PIN; test for the same PIN in two regions. |

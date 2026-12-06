@@ -30,9 +30,9 @@ Per PIN, reusing the tested Blinkit steps: set location and check the header, se
 
 **Slots, not unique products.** The sweep records every card position a shopper sees, in reading order (left to right, top to bottom), up to N. A product shown twice (once as an ad, once organically) fills two slots. This replaces the audit's (name, size) first-sighting dedupe for the sweep only; the audit keeps its own.
 
-**Only whole cards are read.** A card cut off by the header or the screen bottom is ignored on that screen; it is read whole on the next one. So every slot's name, price and Ad badge come from a fully visible card.
+**Cut cards (revised after calibration and the plan review).** On the tablet a screen often holds only one whole row, so whole cards alone cannot link two screens. Cards cut to a sliver (under 300 px visible) are ignored. Other cut cards take part in row matching. A slot's name, size and price come from the card description, which is complete even when the card is cut. Its Ad badge always comes from a sighting with the card's top in view: only a screen's first row can be cut at the top, and it is always part of the overlap. A first screen that starts cut stops the read.
 
-**Merging screens by rows.** Blinkit lays results out in rows (3 cards a row on the tablet's phone layout). On each screen the reader groups whole cards into rows by their top edge. Each row has a signature: the (name, size, sponsored) of its cards, in order. After a scroll of less than one screen, it joins the new screen's rows onto the sequence where they overlap.
+**Merging screens by rows.** Blinkit lays results out in rows (3 cards a row on the tablet's phone layout). On each screen the reader groups whole cards into rows by their top edge. Rows are compared card by card: name and size, and the Ad badge whenever both sightings show the card's top (a top-cut card may have lost its badge). After a scroll of less than one screen, it joins the new screen's rows onto the sequence where they overlap.
 
 - **Overlap rule:** the last k rows of the sequence equal the first k rows of the new screen, with k >= 1.
 - **One alignment only:** if more than one k fits (repeated rows), or none fits, the alignment is ambiguous or lost. Reading stops at the last certain slot, and the PIN is Partial. Duplicates are never merged or split by guesswork.
