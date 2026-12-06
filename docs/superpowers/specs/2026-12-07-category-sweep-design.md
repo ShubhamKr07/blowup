@@ -1,6 +1,6 @@
 # Category sweep: find prospects from Blinkit search, per PIN
 
-Status: design approved 2026-12-07; revised the same day after a Codex adversarial review (section 9). Builds on the Blinkit pilot app (`2026-12-06-blinkit-pilot-app-design.md`) and the sheet bridge (`2026-12-05-sheet-bridge-design.md`).
+Status: design approved 2026-12-07; revised the same day after two Codex adversarial reviews (section 9). Builds on the Blinkit pilot app (`2026-12-06-blinkit-pilot-app-design.md`) and the sheet bridge (`2026-12-05-sheet-bridge-design.md`).
 
 ## 1. Why
 
@@ -30,17 +30,24 @@ Per PIN, reusing the tested Blinkit steps: set location and check the header, se
 
 **Slots, not unique products.** The sweep records every card position a shopper sees, in reading order (left to right, top to bottom), up to N. A product shown twice (once as an ad, once organically) fills two slots. This replaces the audit's (name, size) first-sighting dedupe for the sweep only; the audit keeps its own.
 
-**Merging screens.** The reader takes the card sequence on each screen, scrolls by less than one screen, and joins the next screen onto the sequence where they overlap (the longest run of cards that ends the earlier screen and starts the later one, matched on name and size).
+**Only whole cards are read.** A card cut off by the header or the screen bottom is ignored on that screen; it is read whole on the next one. So every slot's name, price and Ad badge come from a fully visible card.
 
-- A card seen on two screens is one slot. It counts as sponsored if the Ad badge showed on either sighting (a card cut off at the top loses its badge; calibration, spec 2026-12-06 section 14).
-- If two screens share no cards (the scroll jumped too far), reading stops at the last certain slot. The PIN keeps the slots it has and its Runs note records "Read stopped: scroll overlap lost". No guessed slots are written.
-- Reading stops at N slots, or when a scroll adds nothing new.
+**Merging screens by rows.** Blinkit lays results out in rows (3 cards a row on the tablet's phone layout). On each screen the reader groups whole cards into rows by their top edge. Each row has a signature: the (name, size, sponsored) of its cards, in order. After a scroll of less than one screen, it joins the new screen's rows onto the sequence where they overlap.
 
-`ponytail:` overlap matching assumes the same product is not shown in two neighbouring slots across a screen edge; if that happens the two slots merge into one. Upgrade path: match on card position as well if this is ever seen.
+- **Overlap rule:** the last k rows of the sequence equal the first k rows of the new screen, with k >= 1.
+- **One alignment only:** if more than one k fits (repeated rows), or none fits, the alignment is ambiguous or lost. Reading stops at the last certain slot, and the PIN is Partial. Duplicates are never merged or split by guesswork.
+- An ad and an organic copy of one product sit in different rows with different neighbours and sponsored flags, so they stay two slots.
+- Reading stops at N slots, or when a scroll adds no new rows.
 
 **Guards unchanged:** Blinkit alone on screen before every action, block screens (login, CAPTCHA, "unusual activity") stop the run, human pacing. One screenshot per PIN, after the first screen of results.
 
-**PIN outcome:** a PIN fails when the location is not confirmed or no cards are read; it writes no rows and counts as Failed. A PIN with fewer than N slots is Done, with "Only k results" in its notes.
+**PIN outcome:** each PIN ends in exactly one state, shown in the app and written on every row of that PIN (Sweep Log column Read).
+
+- **Complete:** location confirmed and N slots read with certain alignment. Also Complete: fewer than N because the list ended, meaning a scroll moved nothing while a "no more results" state was seen. The calibration step for this plan records what Blinkit shows at the end of a list. Until that is confirmed, a short list counts as Partial.
+- **Partial:** location confirmed, some slots read, but the alignment was lost or ambiguous, or the list ending was not confirmed. Its rows are kept, with Read = Partial.
+- **Failed:** location not confirmed, a block, no cards read, or the bridge refused the PIN's rows. No rows are kept. It counts as Failed in Runs, and the app lists it with its reason.
+
+Runs: Done = Complete + Partial PINs, Failed = Failed PINs.
 
 ## 5. Rows (bridge)
 
@@ -62,22 +69,25 @@ New tab, one row per slot. Platform is column G, as in the other logs, so the da
 | J | Slot | 1 to N |
 | K | Product | card name as shown |
 | L | Size | card size text |
-| M | Selling price (Rs) | positive number |
-| N | MRP (Rs) | positive number; equal to price when no MRP is shown |
-| O | Sponsored? (Y/N) | Y if the Ad badge showed on any sighting |
+| M | Selling price (Rs) | positive number; blank only when In stock = N and no price is shown |
+| N | MRP (Rs) | positive number, equal to price when no MRP is shown; blank only when price is blank |
+| O | Sponsored? (Y/N) | Ad badge on the whole card |
 | P | In stock? (Y/N) | from the card description |
-| Q | Brand | resolved by the app at read time (section 6) |
-| R | Notes | e.g. "Only 7 results", "Read stopped: scroll overlap lost" |
-| S | Screenshot | screenshot file name for that PIN |
-| T | Run ID | |
-| U | Check key | Run ID + PIN + Slot |
+| Q | Brand | resolved by the app at read time (section 6), or a marker: `(unmapped)`, `(ambiguous)`, `(check)` |
+| R | Matched alias | the alias that gave the brand; blank for `(unmapped)` |
+| S | Read | `Complete` or `Partial` (section 4), the same on every row of the PIN |
+| T | Notes | e.g. "Read stopped: row alignment lost" |
+| U | Screenshot | screenshot file name for that PIN |
+| V | Run ID | |
+| W | Check key | Run ID + PIN + Slot |
 
 Bridge changes, all in the existing append path:
 
-- `Sweep Log` joins `LIB_TABS` (schema above, written columns A-U), `LIB_LOG_TABS` (so it counts toward the daily limit and toward a run's log rows) and `LIB_SHEET_RUN_COL` (Run ID column T).
-- Validation: Source = `App`; Keyword is an active generic keyword in Keywords with this Category; Region exists and the PIN belongs to it with Search checks = Y; Slot is an integer 1 to TOPN (the bridge reads TOPN at append time); prices are positive numbers with MRP >= price; Y/N fields are Y or N; Product non-empty; Brand non-empty.
+- `Sweep Log` joins `LIB_TABS` (schema above, written columns A-W), `LIB_LOG_TABS` (so it counts toward the daily limit and toward a run's log rows) and `LIB_SHEET_RUN_COL` (Run ID column V).
+- Validation: Source = `App`; Keyword is an active generic keyword in Keywords with this Category; Region exists and the PIN belongs to it with Search checks = Y; Slot is an integer 1 to TOPN (the bridge reads TOPN at append time). Prices are positive numbers with MRP >= price; both may be blank only when In stock = N. Y/N fields are Y or N. Product and Brand are non-empty. Read is `Complete` or `Partial`.
 - Check key dedupe and idempotent retry work as for the other logs.
-- `Brands` joins `LIB_READ_TABS` (headers `Alias`, `Brand`), and setup returns it as `brands` for the app's brand resolution (section 6).
+- The app builds each sweep row with the same rules before queueing it, so a refusal means a bug, not a normal card. If the bridge still refuses a PIN's rows, the outbox drops that PIN's unsent rows as it does today, and the PIN becomes Failed. A PIN is never kept with some of its slots missing.
+- `Brands` joins `LIB_READ_TABS` (headers `Alias`, `Brand`, `Category`), and setup returns it as `brands` for the app's brand resolution (section 6).
 
 ### Runs
 
@@ -85,53 +95,79 @@ The Runs row is reused, with a typed subject instead of a prospect name: Prospec
 
 - `validateRun` gets a sweep branch: a subject starting `Sweep: ` must name an active generic keyword, and the region must exist. The prospect checks are skipped for it.
 - Prospect names starting `Sweep:` are refused, so the two can never collide.
-- Units: Planned checks = PINs planned, Done = PINs read, Failed = PINs failed. The existing close check (Sweep Log rows for the run >= Done) holds because every Done PIN writes at least one row.
+- Units: Planned checks = PINs planned, Done = Complete + Partial PINs, Failed = Failed PINs. The existing close check (Sweep Log rows for the run >= Done) holds because every Done PIN writes at least one row.
 - The app's outbox, retry and "Close as Partial" work unchanged.
 
 ## 6. Sheet
 
-### Brands tab and brand resolution
+### Brands tab: aliases and the candidate roster
 
-The Brands tab has two columns: `Alias` and `Brand` (e.g. `dot & key` -> Dot & Key, `dr sheth` -> Dr. Sheth's). Setup sends it to the app with the other tabs.
+The Brands tab has three columns: `Alias`, `Brand`, `Category`. For example, `dot & key` maps to Dot & Key in Beauty & personal care, and `dr sheth` maps to Dr. Sheth's. A brand can have several aliases.
 
-The app resolves the brand once, when it reads the slot, and writes it to Sweep Log column Q. So a run's brands never change when aliases change later.
+The tab is also the category's **candidate roster**. Every brand listed for the sweep's category gets a board row, even if it was never seen, so a 0-of-N brand shows up. Setup sends the tab to the app.
 
-Matching is unit-tested in Kotlin, not done by a sheet formula:
+### Brand resolution (app, at read time)
+
+The app resolves the brand once, when it reads the slot, and writes the brand and the matched alias to Sweep Log. A run's brands never change when aliases change later. Matching is unit-tested in Kotlin, not done by a sheet formula:
 
 - Both product name and alias are normalised: lower case, `&` -> `and`, punctuation removed, spaces collapsed.
-- An alias matches only on whole words, anywhere in the name, so leading text like "Combo of 2 -" does not hide the brand.
-- The earliest match wins, then the longest.
-- If two different brands tie on position and length, the slot gets `(ambiguous)`. With no match it gets `(unmapped)`.
+- Aliases match on whole words only.
+- If exactly one brand matches, at the start of the name, that brand is used (longest alias if several of its aliases match).
+- If aliases of two or more different brands match anywhere in the name (bundles, collaborations, "compatible with"), the slot gets `(ambiguous)`.
+- If one brand matches but not at the start (leading text such as "Combo of 2"), the slot gets `(check)` and Matched alias records it.
+- With no match, the slot gets `(unmapped)`.
 
-The Brands tab lists the products in Sweep Log marked `(unmapped)` or `(ambiguous)`. After adding aliases, the owner or Claude may replace those two markers in old rows, and only those. A resolved brand is never rewritten.
+The Brands tab lists the Sweep Log products marked `(unmapped)`, `(ambiguous)` or `(check)`. The owner or Claude may replace those three markers in old rows after a look, and only those. A resolved brand is never rewritten.
 
-Claude seeds Brands before the first sweep with the brands seen during calibration and common brands in the category.
+Before the first sweep, Claude seeds Brands with the calibration brands and common brands in the category.
 
 ### Sweep Board tab
 
-Pick a Run ID from a dropdown of sweep runs. The board header states the keyword, N, the PINs read, and how many slots are `(unmapped)` or `(ambiguous)`. If any are, it shows: "Board incomplete: map these first".
+Pick a Run ID from a dropdown of sweep runs. The board header states:
 
-For each resolved brand in that run:
+- the keyword and N;
+- the PIN counts: planned, Complete, Partial, Failed;
+- the slots marked `(unmapped)`, `(ambiguous)` or `(check)`. If there are any, it adds "Board incomplete: resolve these first".
 
-- **Presence:** PINs where it was seen / PINs read; best slot; average slot.
-- **Not seen in top N for this keyword:** the PINs read where it did not appear. This is not a distribution gap. The brand may be sold there, below slot N, under another keyword, or out of stock and hidden. "PINs read" means PINs that wrote at least one row in the run, so a failed PIN is never listed.
-- **Ads:** sponsored slots / all its slots.
+Only **Complete PINs** count toward presence and not-seen. Partial PINs are listed in the header but kept out of the numbers, because a cut-short read cannot show that a brand is absent.
 
-Rows are sorted by presence, then average slot. `(unmapped)` and `(ambiguous)` slots are left out of every brand's numbers and shown only in the header count.
+One row for each brand in the roster for the keyword's category, plus any other resolved brand seen in the run:
+
+- **Presence:** Complete PINs where it was seen / Complete PINs, from 0 of N up; best slot; average slot.
+- **Not seen in top N for this keyword:** the Complete PINs where it did not appear. This is not a distribution gap: the brand may be sold there, below slot N, under another keyword, or out of stock and hidden.
+- **Ads:** sponsored slots / all its slots, over Complete and Partial PINs. A slot's ad flag is reliable even when the read was cut short.
+
+Rows are sorted by presence, then average slot. Marked slots are left out of every brand's numbers.
 
 ## 7. Testing
 
 **JVM unit tests:**
 - sweep planner: PIN filter, keyword filter, cap reservation of PINs x N;
-- screen merging: overlap join, badge from any sighting, ad + organic duplicate kept as two slots, lost overlap stops reading, stop at N;
-- brand resolution: whole words, earliest then longest, ambiguous, unmapped, normalisation;
-- sweep rows: columns, check key, MRP fallback, Y/N;
-- per-PIN Done/Failed counting.
+- screen merging:
+  - whole cards only;
+  - row signatures and the overlap join;
+  - ad + organic copies of one product kept as two slots, including across a screen edge;
+  - repeated rows give an ambiguous alignment, which stops reading as Partial;
+  - lost overlap gives Partial;
+  - stop at N;
+- brand resolution: whole words, leading single brand, `(check)`, `(ambiguous)`, `(unmapped)`, normalisation;
+- sweep rows:
+  - columns and check key;
+  - MRP fallback;
+  - out-of-stock rows with blank prices;
+  - Y/N fields;
+  - Read the same on every row of a PIN;
+- per-PIN outcome: Complete, Partial and Failed, and Done/Failed counting.
 
 **Bridge `node --test`:**
-- Sweep Log validation accepts a good row and refuses each bad field, including Slot above TOPN;
+- Sweep Log validation:
+  - accepts a good row;
+  - accepts an out-of-stock row with blank prices;
+  - refuses each bad field, including Slot above TOPN and a blank price on an in-stock row;
 - `Sweep: ` Runs subject accepted, unknown keyword refused, `Sweep:` prospect name refused;
 - an end-to-end append of sweep rows, a retry that skips them by check key, the daily limit counting them, and a Runs close that passes with the rows and fails without them.
+
+**Calibration:** before the sweep, Claude records on the tablet what Blinkit shows at the end of a short results list, and the row layout across two scrolls. The merge tests use these real screens.
 
 **Tablet:** one sweep of `sunscreen` across Delhi NCR. Claude checks the Sweep Log slots against a screenshot, maps any unmapped names, and reads the Sweep Board. The pilot rows are kept as real data; the test fixture is not used.
 
@@ -153,6 +189,16 @@ Not in this pilot; to consider once the single-keyword sweep proves useful:
 |---|---|
 | Critical: sweep rows and Runs rows cannot pass the bridge (unknown tab, Source `app` vs `App`, sweep subject rejected as an unknown prospect, log counting misses the tab) | Section 5: Sweep Log is added to the bridge's tab, log-tab and run-column lists, Source = `App`, Runs gets a typed `Sweep: <keyword>` subject with its own validation, and an end-to-end append/retry/cap/close test. |
 | High: TOPN is configurable but the contract hard-coded 10 | N = TOPN everywhere: planner reservation, Slot validation (the bridge reads TOPN), short-read rule, board header. |
-| High: (name, size) dedupe corrupts rank and ad share | Section 4: the sweep records slots in reading order, joins screens on their overlap, takes the Ad badge from any sighting, keeps ad + organic duplicates as two slots, and stops instead of guessing when the overlap is lost. |
+| High: (name, size) dedupe corrupts rank and ad share | Section 4: the sweep records slots in reading order, joins screens on their overlap, keeps ad + organic duplicates as two slots, and stops instead of guessing when the overlap is lost (refined in the second review: whole cards, row signatures). |
 | High: one keyword and the top N turn into false distribution gaps | Sections 1 and 6: the column is "Not seen in top N for this keyword", the board header states the keyword and N, and backing up "not seen" is listed under future enhancements. |
 | High: formula aliasing makes old results change, and prefix matching is biased | Section 6: the app resolves and writes the brand at read time with tested whole-word, earliest-then-longest matching and ambiguity detection; only `(unmapped)`/`(ambiguous)` cells may be filled later; those slots are left out of brand numbers and counted in the board header. |
+
+### Second review (2026-12-07)
+
+| Finding | Change |
+|---|---|
+| High: out-of-stock cards fail price validation, and one refused row drops the PIN's other rows | Section 5: blank prices are allowed when In stock = N; the app checks rows with the same rules before queueing; a refused PIN becomes Failed as a whole, never kept with missing slots. |
+| High: PIN outcome rules bias the board | Section 4: every PIN is Complete, Partial or Failed, and the Read column carries it on every row. Section 6: only Complete PINs count toward presence and not-seen; Partial and Failed are counted in the header. A short list counts as Complete only once the end-of-list screen is calibrated. |
+| High: a brand absent from every PIN cannot appear | Section 6: Brands gets a Category column and acts as the category's candidate roster; every roster brand gets a board row, 0 of N included. |
+| High: name/size overlap still merges the ad + organic duplicate | Section 4: only whole cards are read; screens join on whole-row signatures (name, size, sponsored); any ambiguous or lost alignment stops reading and marks the PIN Partial. |
+| High: matching anywhere in the name can give the wrong brand | Section 6: a brand is resolved only by a single brand matched at the start. A non-leading match is `(check)`, several brands are `(ambiguous)`, and the matched alias is recorded. Markers stay out of the numbers until someone reviews them. |
