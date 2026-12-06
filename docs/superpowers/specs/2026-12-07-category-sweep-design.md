@@ -134,10 +134,11 @@ Only **Complete PINs** count toward presence and not-seen. Partial PINs are list
 One row for each brand in the roster for the keyword's category, plus any other resolved brand seen in the run:
 
 - **Presence:** Complete PINs where it was seen / Complete PINs, from 0 of N up; best slot; average slot.
+- **Organic presence:** Complete PINs where it holds at least one unpaid slot / Complete PINs; best organic slot. Slots are still counted the way a shopper sees them, ads included.
 - **Not seen in top N for this keyword:** the Complete PINs where it did not appear. This is not a distribution gap: the brand may be sold there, below slot N, under another keyword, or out of stock and hidden.
 - **Ads:** sponsored slots / all its slots, over Complete and Partial PINs. A slot's ad flag is reliable even when the read was cut short.
 
-Rows are sorted by presence, then average slot. Marked slots are left out of every brand's numbers.
+Rows are sorted by organic presence, then presence, then average slot. Ads can fill about half of the top slots (6 of the first 11 for `sunscreen` at 110017 on 2026-12-07), so a brand seen only through ads sinks, but it stays listed with its ad share. Marked slots are left out of every brand's numbers.
 
 ## 7. Testing
 
@@ -202,3 +203,7 @@ Not in this pilot; to consider once the single-keyword sweep proves useful:
 | High: a brand absent from every PIN cannot appear | Section 6: Brands gets a Category column and acts as the category's candidate roster; every roster brand gets a board row, 0 of N included. |
 | High: name/size overlap still merges the ad + organic duplicate | Section 4: only whole cards are read; screens join on whole-row signatures (name, size, sponsored); any ambiguous or lost alignment stops reading and marks the PIN Partial. |
 | High: matching anywhere in the name can give the wrong brand | Section 6: a brand is resolved only by a single brand matched at the start. A non-leading match is `(check)`, several brands are `(ambiguous)`, and the matched alias is recorded. Markers stay out of the numbers until someone reviews them. |
+
+### Owner decision after calibration (2026-12-07)
+
+About half the top `sunscreen` results at 110017 were ads, so total presence partly measures ad spend. The board adds organic presence and the best organic slot, and sorts by organic presence first (section 6). The rows did not change.
