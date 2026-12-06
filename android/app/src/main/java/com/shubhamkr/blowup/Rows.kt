@@ -71,7 +71,10 @@ fun sweepRows(ts: String, runId: String, k: Keyword, p: Pin, read: SweepRead, al
     val (brand, alias) = resolveBrand(c.name, aliases)
     val price = c.price.takeIf { it != null && it > 0 }
     val mrp = c.mrp?.takeIf { price != null && it >= price } ?: price
+    // An MRP below the price is a misread (e.g. a per-unit price): keep the row, but say what was read.
+    val misread = c.mrp?.takeIf { price != null && it < price }?.let { "MRP read as Rs ${num(it)}, below price" }
     listOf(ts, "App", k.keyword, p.region, p.city, p.pin, PLATFORM, k.category, p.area, (i + 1).toLong(),
         c.name, c.size, num(price), num(mrp), yn(c.ad), yn(c.inStock), brand, alias,
-        if (read.complete) "Complete" else "Partial", read.note, shot, runId, sweepKey(runId, p.pin, i + 1))
+        if (read.complete) "Complete" else "Partial", listOfNotNull(read.note.ifEmpty { null }, misread).joinToString("; "),
+        shot, runId, sweepKey(runId, p.pin, i + 1))
 }

@@ -1411,3 +1411,21 @@ Pick the run in Sweep Board B1. Report the top brands by organic presence, their
 - Sweep Log A, F, V, W formatted as plain text so hand-typed timestamps and Run IDs are not turned into dates (the bridge writes RAW and is unaffected). Sweep Board helper column Z hidden.
 - Step 5 results: test run 2 Complete, 1 Partial, 1 to resolve, Minimalist first (organic 2, best 1, avg 1.5), Dot & Key organic 0, seen 1, not seen 560034, ad share 50%, Hyphen seen 0 with 100% ad share; all-failed case shows 0/0/3 and the full roster at 0. Temporary rows removed.
 - Bridge redeployed: setup reports all 9 tab headers ok, 27 brands, topN 10; `smoke.sh setup` passes.
+
+## Task 7 and 8 as run (2026-12-07)
+
+Task 7, tablet sweep of `sunscreen` across Delhi NCR (110017 and a Gurugram PIN). Run 2026-12-07 02:54 closed 2 of 2 PINs Complete, 10 slots each. Screenshots matched slots 1-6 at both PINs (names, sizes, prices, Ad labels), which is the check the owner asked for on the cut-card rules. Earlier attempts: 02:01, 02:23, 02:27 (0 rows; the reader held a disconnected service copy) and 02:42, 02:48 (110017 only; the second PIN failed "Location not confirmed"). Fixes, each verified on the tablet:
+
+- `fed76bf`: the pause message names what is on screen; Stop reaches the run from any service copy.
+- `ea4d205`: the reader switches to a connected service copy when its own sees no windows. Cause: `adb shell uiautomator dump` disconnects the accessibility service and Android binds a new copy. Never dump while a run is going; the app's own DUMP broadcast is safe.
+- `c81e7c5`: Blinkit is reopened in a cleared task for every PIN. Without it Blinkit resumed the previous PIN's search results, where the location picker cannot be reopened.
+
+One unmapped brand (PHD) was resolved with the owner's OK: Brands row `phd -> PHD`, and that one Sweep Log row's marker replaced.
+
+Task 8, Codex final review (adversarial, branch vs main), owner decisions:
+
+| Finding | Decision |
+|---|---|
+| High: the foreground guard checks application windows only, so a non-application overlay over Blinkit does not pause the run | Kept as approved (pilot spec: top application window, skipping System UI overlays). Known limit: clicks go to Blinkit's own nodes; only the scroll swipe and the tap fallback use screen positions. |
+| High: brand resolution uses every alias, not only the keyword's category | Kept as approved: a brand is the same brand in any category, and the board lists any other resolved brand seen in the run. Clashes surface as `(check)`/`(ambiguous)`/`(unmapped)`. |
+| Medium: an MRP read below the price is silently written as the price | Fixed: MRP still falls back to the price so the row lands, and the row's Notes says "MRP read as Rs X, below price" (spec section 5 table updated). |

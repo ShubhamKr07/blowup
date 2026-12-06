@@ -70,13 +70,13 @@ New tab, one row per slot. Platform is column G, as in the other logs, so the da
 | K | Product | card name as shown |
 | L | Size | card size text |
 | M | Selling price (Rs) | positive number; blank only when In stock = N and no price is shown |
-| N | MRP (Rs) | positive number, equal to price when no MRP is shown; blank only when price is blank |
+| N | MRP (Rs) | positive number, equal to price when no MRP is shown or when the MRP read is below the price (a misread; Notes then says "MRP read as Rs X, below price"); blank only when price is blank |
 | O | Sponsored? (Y/N) | Ad badge on the whole card |
 | P | In stock? (Y/N) | from the card description |
 | Q | Brand | resolved by the app at read time (section 6), or a marker: `(unmapped)`, `(ambiguous)`, `(check)` |
 | R | Matched alias | the alias that gave the brand; blank for `(unmapped)` |
 | S | Read | `Complete` or `Partial` (section 4), the same on every row of the PIN |
-| T | Notes | e.g. "Read stopped: row alignment lost" |
+| T | Notes | e.g. "Read stopped: row alignment lost"; a row-level MRP misread note is added after it, joined with "; " |
 | U | Screenshot | screenshot file name for that PIN |
 | V | Run ID | |
 | W | Check key | Run ID + PIN + Slot |

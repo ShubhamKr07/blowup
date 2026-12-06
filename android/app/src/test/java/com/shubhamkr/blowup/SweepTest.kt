@@ -146,7 +146,12 @@ class SweepTest {
             "Malviya Nagar / Saket", 1L, "Dot & Key Watermelon Cooling Sunscreen", "50 g", 299L, 299L, "Y", "Y", "Dot & Key",
             "Dot & Key", "Partial", "Read stopped: row alignment lost", "110017.png", runId, "$runId|Blinkit|110017|1"), rows[0])
         assertEquals(listOf<Any>("", "", "N", "N", "Minimalist"), rows[1].slice(listOf(12, 13, 14, 15, 16))) // out of stock, no price
-        assertEquals(listOf<Any>(1035L, 1035L, UNMAPPED, ""), rows[2].slice(listOf(12, 13, 16, 17))) // MRP never below price
+        // An MRP read below the price is a misread: MRP falls back to the price and Notes says what was read.
+        assertEquals(listOf<Any>(1035L, 1035L, UNMAPPED, ""), rows[2].slice(listOf(12, 13, 16, 17)))
+        assertEquals("Read stopped: row alignment lost; MRP read as Rs 999, below price", rows[2][19])
+        assertEquals("Read stopped: row alignment lost", rows[1][19])
+        val clean = sweepRows(ts, runId, kw, DELHI, SweepRead(read.slots.drop(2), true, ""), aliases, "")
+        assertEquals("MRP read as Rs 999, below price", clean[0][19])
         assertTrue(rows.all { it.size == 23 })
     }
 
