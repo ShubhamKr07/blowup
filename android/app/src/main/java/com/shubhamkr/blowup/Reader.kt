@@ -28,9 +28,15 @@ class Reader(
 ) {
     private val app = AccessibilityWindowInfo.TYPE_APPLICATION
 
-    fun windows(): List<Win> = svc.windows.map { Win(it.root?.packageName?.toString(), it.type, it.layer) }
+    // clearCache first: a cached window list can be stale (calibration saw null packages on the first read).
+    fun windows(): List<Win> {
+        svc.clearCache()
+        return svc.windows.map { Win(it.root?.packageName?.toString(), it.type, it.layer) }
+    }
 
     fun alone() = blinkitAlone(windows(), app)
+
+    fun keyboardShown() = svc.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
 
     private fun root(): AccessibilityNodeInfo? = svc.windows.filter { it.type == app }
         .sortedByDescending { it.layer }.mapNotNull { it.root }

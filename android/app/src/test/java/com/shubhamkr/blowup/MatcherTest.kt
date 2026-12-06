@@ -67,6 +67,16 @@ class MatcherTest {
     }
 
     @Test
+    fun valuesMayBeInTheContentDescription() { // as on the tablet (Blinkit 18.43): text empty, value in desc
+        val nodes = listOf(
+            n(desc = "Foxtale Glow Sunscreen is available for ₹312, 50 ml", l = 0, t = 100, r = 500, b = 900),
+            n(desc = "₹312", id = "price", l = 10, t = 700, r = 150, b = 740),
+            n(desc = "₹375", id = "mrp", l = 160, t = 700, r = 300, b = 740),
+        )
+        assertEquals(375.0, parseCards(nodes).single().mrp!!, 0.0)
+    }
+
+    @Test
     fun productPage() {
         val page = listOf(
             n(text = "₹299", id = "product_price", l = 0, t = 0, r = 1, b = 1),

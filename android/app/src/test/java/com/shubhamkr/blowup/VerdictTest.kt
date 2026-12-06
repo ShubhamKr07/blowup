@@ -32,6 +32,7 @@ class VerdictTest {
     fun headerCheck() {
         assertTrue(headerMatches("Delivery in 8 minutes · Saket, New Delhi 110017", DELHI))
         assertTrue(headerMatches("HOME - Malviya Nagar, Delhi", DELHI))
+        assertTrue(headerMatches("Press Enclave, Saket, Delhi Division, New", DELHI)) // tablet: header cut short, no PIN
         assertFalse(headerMatches("Koramangala, Bengaluru 560034", DELHI))
     }
 

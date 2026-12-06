@@ -22,11 +22,11 @@ fun blinkitAlone(wins: List<Win>, appType: Int): Boolean {
 fun changedBeyondChurn(before: List<Set<String>>, after: Set<String>): Boolean =
     (before.reduce { a, b -> a intersect b } - after).isNotEmpty()
 
-/** The header shows the PIN, or the first word of its Area (case ignored). */
+/** The header shows the PIN, or the first word of any "/"-separated part of its Area (case ignored). */
 fun headerMatches(header: String, p: Pin): Boolean {
     val h = " ${norm(header)} "
-    val area = norm(p.area).split(" ").firstOrNull().orEmpty()
-    return h.contains(p.pin) || (area.isNotEmpty() && h.contains(" $area "))
+    val words = p.area.split("/").mapNotNull { norm(it).split(" ").firstOrNull()?.takeIf(String::isNotEmpty) }
+    return h.contains(p.pin) || words.any { h.contains(" $it ") }
 }
 
 private val BLOCK_WORDS = listOf("captcha", "verify you are human", "are you a robot", "access denied", "unusual activity",

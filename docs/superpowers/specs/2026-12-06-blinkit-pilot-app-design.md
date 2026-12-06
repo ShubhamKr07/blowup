@@ -138,3 +138,15 @@ Per run, 20 checks (or all, if fewer) are sampled at random when the plan is bui
 - **Screenshot names**: every character other than letters, digits, `.` and `-` becomes `_` (the spec replaces only `|`), because the Run ID's space and colon are unsafe in some Android storage paths.
 - **Store tables are leaner** than spec 6 lists: `run(id, prospects, region, planned, ended)`, `chk(id, run, pos, label, state, reason)`, `outbox(id, chk, tab, row, sent)`. Counts and status are computed when the Runs row is built; nothing in the spec reads the extra columns.
 - **One unfinished run at a time** (an addition): Start stays disabled while a run is not closed; the owner closes it with "Close as Partial" first. The outbox therefore only ever holds one run's rows.
+
+## 14. Tablet calibration (2026-12-07, Blinkit 18.43.0, phone layout)
+
+- Card values (`price`, `mrp`, `tv_uom_title`) are in the node's content description with empty text; parsers read text or description. `tv_name` is absent; the name comes from the card description.
+- The header after a confirmed location can be cut short with no PIN ("Press Enclave, Saket, Delhi Division, New"): the header check accepts the PIN or the first word of any "/"-separated part of the Area. The header is the band above y 300 (the search bar starts at y 316).
+- The picker opens from the cold-start popup ("Select location manually") or, otherwise, from the header's address line.
+- "Confirm location" is both the screen title and the bottom button; only the button (below the header) is clicked.
+- Typing a search leaves the keyboard over half the results; the adapter presses Back once to close it (the results stay).
+- After a scroll, a card cut off under the header loses its "Ad" badge, so cards are told apart by (name, size) and the first sighting is kept. Known limit (replaces the one in section 11): a product shown both as an ad and organically in the top N counts once.
+- The accessibility window list can be stale on its first read; the reader clears the cache before reading windows.
+- A product page opened from search stayed on a placeholder screen in two tries, so the product-page fields could not be checked. The pilot leaves the Blinkit link columns blank (SKUs are matched by search only) until a saved link is tested.
+- None of the 33 captured Blinkit screens tripped the block-screen check.

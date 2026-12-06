@@ -7,13 +7,14 @@ package com.shubhamkr.blowup
 object BlinkitLabels {
     /** The home search bar shows a rotating placeholder that starts with: Search " */
     const val SEARCH_BAR = "Search \""
-    /** Opens the location picker: shown after a cold start (location permission denied), else the header. */
-    val PICKER_OPENERS = arrayOf("Select location manually", "Delivery in")
+    /** Opens the location picker from the cold-start popup; otherwise the header's address line (it has a comma) is tapped. */
+    val PICKER_OPENERS = arrayOf("Select location manually")
     val LOCATION_SEARCH = arrayOf("Search delivery location", "Search for area")
+    /** The button at the bottom; the screen's title says the same, so only matches below the header count. */
     val CONFIRM = arrayOf("Confirm location", "Confirm & proceed")
     val POPUPS = arrayOf("Skip login", "Ok, got it!", "Close")
-    /** Nodes whose bottom edge is above this (px, phone layout 1080x2400) form the header. */
-    const val HEADER_MAX_Y = 450
+    /** Nodes whose bottom edge is above this (px, phone layout 1080x2400) form the header; the search bar (y 316+) is below it. */
+    const val HEADER_MAX_Y = 300
 }
 
 /** Blinkit steps (spec 5). Throws Blocked / NotInFront / Unrecognised; the runner decides what they mean for the run. */
@@ -25,14 +26,14 @@ class Blinkit(private val r: Reader, private val topN: Int) {
         r.launch()
         repeat(2) {
             dismissPopups()
-            if (!r.clickLabel(*L.PICKER_OPENERS)) return@repeat
+            if (!r.clickLabel(*L.PICKER_OPENERS) && !r.click { it.b <= L.HEADER_MAX_Y && it.t > 150 && it.label.contains(",") }) return@repeat
             r.clickLabel(*L.LOCATION_SEARCH) // the field may already have focus
             if (!r.type(p.pin)) return@repeat
             val area = p.area.split("/").first().trim()
             val suggestion = { n: N -> !n.editable && (n.label.contains(p.pin) || (area.isNotEmpty() && n.label.contains(area, true))) }
             r.waitFor(8_000) { r.snapshot().any(suggestion) }
             if (!r.click(suggestion)) return@repeat
-            r.clickLabel(*L.CONFIRM)
+            r.click { n -> n.t > L.HEADER_MAX_Y && L.CONFIRM.any { n.label.equals(it, ignoreCase = true) } }
             dismissPopups()
             if (r.waitFor(8_000) { headerMatches(header(), p) }) return true
         }
@@ -43,14 +44,16 @@ class Blinkit(private val r: Reader, private val topN: Int) {
     fun search(q: String): List<Card> {
         openSearch()
         if (!r.type(q)) throw Unrecognised("search field")
+        if (r.keyboardShown()) r.back() // the keyboard hides half the results; Back closes only the keyboard
         if (!r.waitFor(10_000) { parseCards(r.snapshot()).isNotEmpty() }) {
             blockReason(r.texts())?.let { throw Blocked(it) }
             return emptyList()
         }
-        val seen = LinkedHashMap<Triple<String, String, Boolean>, Card>()
+        // One card per (name, size), first sighting kept: a card cut off under the header loses its "Ad" badge later.
+        val seen = LinkedHashMap<Pair<String, String>, Card>()
         var stuck = 0
         while (true) {
-            val added = parseCards(r.snapshot()).count { seen.putIfAbsent(Triple(it.name, it.size, it.ad), it) == null }
+            val added = parseCards(r.snapshot()).count { seen.putIfAbsent(it.name to it.size, it) == null }
             if (seen.size >= topN) break
             stuck = if (added == 0) stuck + 1 else 0
             if (stuck >= 3) break

@@ -52,7 +52,7 @@ fun parseCards(nodes: List<N>): List<Card> = nodes
     .sortedWith(compareBy({ it.first.t }, { it.first.l }))
     .map { (root, m) ->
         val inner = nodes.filter { it !== root && it.inside(root) }
-        fun id(s: String) = inner.firstOrNull { it.id.endsWith("/$s") }?.text?.takeIf(String::isNotEmpty)
+        fun id(s: String) = inner.firstOrNull { it.id.endsWith("/$s") }?.label?.takeIf(String::isNotEmpty)
         val price = money(id("price")) ?: money(m.groupValues[2])
         Card(name = id("tv_name") ?: m.groupValues[1], size = id("tv_uom_title") ?: m.groupValues[3],
             price = price, mrp = money(id("mrp")) ?: price, inStock = m.groupValues[2].isNotEmpty(),
@@ -61,7 +61,7 @@ fun parseCards(nodes: List<N>): List<Card> = nodes
 
 /** A Blinkit product page (opened from a saved link); null when the screen is not one. */
 fun parseProductPage(nodes: List<N>): Card? {
-    fun id(s: String) = nodes.firstOrNull { it.id.endsWith("/$s") }?.text?.takeIf(String::isNotEmpty)
+    fun id(s: String) = nodes.firstOrNull { it.id.endsWith("/$s") }?.label?.takeIf(String::isNotEmpty)
     val price = money(id("product_price")) ?: return null
     val oos = nodes.any { it.label.contains("Out of stock", true) || it.label.contains("Notify me", true) }
     return Card("", "", price, money(id("product_mrp")) ?: price, !oos, false, count(id("second_tag_view")))
