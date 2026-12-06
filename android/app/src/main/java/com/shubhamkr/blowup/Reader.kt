@@ -8,6 +8,7 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -22,7 +23,7 @@ class Unrecognised(what: String) : Exception("Screen not recognised: $what")
 
 /** Reads and drives Blinkit's top window (spike reader, hardened per spec 8). Every driving action is paced and guarded. */
 class Reader(
-    private val svc: AccessibilityService, private val pace: Boolean = true,
+    private var svc: AccessibilityService, private val pace: Boolean = true,
     /** Called every few seconds with the reason while Blinkit is not alone on screen; return true to give up (owner pressed Stop). */
     private val waiting: (String) -> Boolean = { true },
 ) {
@@ -31,7 +32,13 @@ class Reader(
     // clearCache first: a cached window list can be stale (calibration saw null packages on the first read).
     fun windows(): List<Win> {
         svc.clearCache()
-        return svc.windows.map { Win(it.root?.packageName?.toString(), it.type, it.layer) }
+        var w = svc.windows
+        if (w.isEmpty()) ShelfService.copies.firstOrNull { it !== svc && it.windows.isNotEmpty() }?.let {
+            Log.w(ShelfService.TAG, "reader ${System.identityHashCode(svc)} saw no windows; switched to ${System.identityHashCode(it)}")
+            svc = it
+            w = it.windows
+        }
+        return w.map { Win(it.root?.packageName?.toString(), it.type, it.layer) }
     }
 
     fun alone() = blinkitAlone(windows(), app)

@@ -10,6 +10,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import org.json.JSONArray
 import org.json.JSONObject
@@ -41,6 +42,8 @@ class ShelfService : AccessibilityService() {
 
     override fun onServiceConnected() {
         instance = this
+        copies += this
+        Log.i(TAG, "connected ${System.identityHashCode(this)}, copies ${copies.size}")
         registerReceiver(dump, IntentFilter(DUMP), Manifest.permission.DUMP, null, RECEIVER_EXPORTED)
         registerReceiver(stop, IntentFilter(STOP), RECEIVER_NOT_EXPORTED)
         getSystemService(NotificationManager::class.java)
@@ -52,6 +55,8 @@ class ShelfService : AccessibilityService() {
     override fun onDestroy() { shutdown(); super.onDestroy() }
 
     private fun shutdown() {
+        copies -= this
+        Log.i(TAG, "shutdown ${System.identityHashCode(this)}, copies ${copies.size}")
         stopper?.invoke()
         runCatching { unregisterReceiver(dump) }
         runCatching { unregisterReceiver(stop) }
@@ -102,7 +107,12 @@ class ShelfService : AccessibilityService() {
     companion object {
         const val DUMP = "com.shubhamkr.blowup.DUMP"
         const val STOP = "com.shubhamkr.blowup.STOP"
+        const val TAG = "ShelfAudit"
         @Volatile var instance: ShelfService? = null
+        // Every connected copy. Each `adb shell uiautomator dump` disconnects the service and Android binds a new copy, so a
+        // run started just after a dump can hold a dead copy that sees no windows (2026-12-07 sweep); Reader then switches
+        // to a connected copy. A copy shutting down also stops the run (stopper), so never dump while a run is going.
+        val copies = java.util.concurrent.CopyOnWriteArrayList<ShelfService>()
         @Volatile var running = false
         // Stops whichever run is going (brand audit or category sweep). Shared by every copy of the service: HyperOS can
         // bind a new copy while a run holds the old one, and the app's Stop button reaches only the newest (2026-12-07).
