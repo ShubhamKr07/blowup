@@ -42,8 +42,8 @@ class Runner(
         val run = RunInfo(runIdAt(System.currentTimeMillis()), picked.map { it.brand }, region, plan.checks.size)
         val ids = store.startRun(run, plan.checks.map { it.label })
         val samples = plan.checks.indices.shuffled().take(20).toSet()
-        val reader = Reader(svc) {
-            progress("Paused: Blinkit is not alone on screen. Bring it back, or press Stop")
+        val reader = Reader(svc) { why ->
+            progress(why)
             stopRequested
         }
         val blinkit = Blinkit(reader, setup.topN)

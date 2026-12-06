@@ -23,8 +23,8 @@ class Unrecognised(what: String) : Exception("Screen not recognised: $what")
 /** Reads and drives Blinkit's top window (spike reader, hardened per spec 8). Every driving action is paced and guarded. */
 class Reader(
     private val svc: AccessibilityService, private val pace: Boolean = true,
-    /** Called every few seconds while Blinkit is not alone on screen; return true to give up (owner pressed Stop). */
-    private val waiting: () -> Boolean = { true },
+    /** Called every few seconds with the reason while Blinkit is not alone on screen; return true to give up (owner pressed Stop). */
+    private val waiting: (String) -> Boolean = { true },
 ) {
     private val app = AccessibilityWindowInfo.TYPE_APPLICATION
 
@@ -84,8 +84,10 @@ class Reader(
     }
 
     private fun waitAlone() {
-        while (!alone()) {
-            if (waiting()) throw NotInFront()
+        while (true) {
+            val w = windows()
+            if (blinkitAlone(w, app)) return
+            if (waiting(pauseReason(w, app))) throw NotInFront()
             Thread.sleep(3_000)
         }
     }

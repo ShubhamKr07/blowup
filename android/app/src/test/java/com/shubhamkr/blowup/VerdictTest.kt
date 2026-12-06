@@ -22,6 +22,19 @@ class VerdictTest {
     }
 
     @Test
+    fun pauseReasonSaysWhatElseIsOnScreen() {
+        assertEquals("Paused: Blinkit is not alone on screen (also: com.whatsapp). Bring it back, or press Stop",
+            pauseReason(listOf(Win(BLINKIT, app, 1), Win("com.whatsapp", app, 5), Win("com.android.systemui", app, 9)), app))
+        assertEquals("Paused: Blinkit is not alone on screen (also: unknown app). Bring it back, or press Stop",
+            pauseReason(listOf(Win(BLINKIT, app, 1), Win(null, app, 5)), app))
+        assertEquals("Paused: Blinkit is not on screen. Bring it back, or press Stop",
+            pauseReason(listOf(Win("com.android.systemui", app, 1)), app))
+        // A reader that lost its connection sees no windows at all (category sweep run, 2026-12-07).
+        assertEquals("Paused: the reader sees no windows. Press Stop, then turn Shelf Audit reader off and on in Accessibility",
+            pauseReason(emptyList(), app))
+    }
+
+    @Test
     fun rotatingTextIsNotAChange() {
         val before = listOf(setOf("Home", "Search \"milk\""), setOf("Home", "Search \"eggs\""), setOf("Home", "Search \"bread\""))
         assertFalse(changedBeyondChurn(before, setOf("Home", "Search \"rice\"")))

@@ -18,8 +18,6 @@ import kotlin.concurrent.thread
 
 /** Hosts the run (only an Accessibility service can read and drive Blinkit) and the adb dump used for calibration. */
 class ShelfService : AccessibilityService() {
-    // Stops whichever run is going (brand audit or category sweep).
-    private var stopper: (() -> Unit)? = null
 
     // adb only (senders must hold DUMP): `adb shell am broadcast -a com.shubhamkr.blowup.DUMP`, then pull dump.json.
     private val dump = object : BroadcastReceiver() {
@@ -106,6 +104,9 @@ class ShelfService : AccessibilityService() {
         const val STOP = "com.shubhamkr.blowup.STOP"
         @Volatile var instance: ShelfService? = null
         @Volatile var running = false
+        // Stops whichever run is going (brand audit or category sweep). Shared by every copy of the service: HyperOS can
+        // bind a new copy while a run holds the old one, and the app's Stop button reaches only the newest (2026-12-07).
+        @Volatile private var stopper: (() -> Unit)? = null
         @Volatile var status = ""
     }
 }

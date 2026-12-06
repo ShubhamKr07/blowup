@@ -17,8 +17,8 @@ class SweepRunner(
         val k = plan.keyword
         val run = RunInfo(runIdAt(System.currentTimeMillis()), listOf("Sweep: ${k.keyword}"), plan.region, plan.pins.size)
         val ids = store.startRun(run, plan.pins.map { "${it.pin} sweep ${k.keyword}" })
-        val reader = Reader(svc) {
-            progress("Paused: Blinkit is not alone on screen. Bring it back, or press Stop")
+        val reader = Reader(svc) { why ->
+            progress(why)
             stopRequested
         }
         val blinkit = Blinkit(reader, setup.topN)

@@ -15,6 +15,15 @@ fun blinkitAlone(wins: List<Win>, appType: Int): Boolean {
     return apps.isNotEmpty() && apps.all { it.pkg == BLINKIT }
 }
 
+/** What the owner sees while the guard waits: the other apps on screen, or that the reader sees nothing at all. */
+fun pauseReason(wins: List<Win>, appType: Int): String {
+    if (wins.isEmpty()) return "Paused: the reader sees no windows. Press Stop, then turn Shelf Audit reader off and on in Accessibility"
+    val apps = wins.filter { it.type == appType && it.pkg !in OVERLAYS }
+    val others = apps.filter { it.pkg != BLINKIT }.map { it.pkg ?: "unknown app" }.distinct()
+    val what = if (others.isEmpty()) "Blinkit is not on screen" else "Blinkit is not alone on screen (also: ${others.joinToString()})"
+    return "Paused: $what. Bring it back, or press Stop"
+}
+
 /**
  * True when a text present in every "before" sample is gone after the action.
  * The samples span about 2 s, so texts that rotate on their own (banners, placeholders) are not in all of them.
