@@ -31,6 +31,8 @@ class MainActivity : Activity() {
     private val keywords = mutableSetOf<String>()
     private var message = ""
     private var closing = false
+    private var sweep = false
+    private var sweepKeyword: Keyword? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -95,6 +97,12 @@ class MainActivity : Activity() {
         heading("2. Plan")
         button("Load setup from the sheet") { load() }
         val s = setup ?: return
+        check("Category sweep (one keyword at every PIN) instead of a brand audit", sweep) { on ->
+            sweep = on
+            region = null
+            sweepKeyword = null
+        }
+        if (sweep) return renderSweep(s, ready)
         line("Prospects (Status = Ready for audit):")
         s.prospects.forEach { p ->
             check(p.brand, p.brand in picked) { on ->
@@ -134,6 +142,32 @@ class MainActivity : Activity() {
         button("Start run", enabled = ready && plan.canStart && svc != null && creds != null && !ShelfService.running && !unfinished) {
             val ok = svc!!.start(store, Bridge(creds!!.first, creds.second), s, plan, chosen, reg)
             message = if (ok) "Run started; Blinkit takes over the screen" else "A run is already going"
+            render()
+        }
+    }
+
+    /** Category sweep plan (sweep spec 3): a region, one keyword, then one search per PIN with Search checks = Y. */
+    private fun renderSweep(s: Setup, ready: Boolean) {
+        line("Region:")
+        s.pins.map { it.region }.distinct().forEach { r -> check(r, r == region) { on -> region = if (on) r else null } }
+        val reg = region ?: return
+        line("Keyword:")
+        sweepKeywords(s).groupBy { it.category }.forEach { (category, ks) ->
+            line(category)
+            ks.forEach { k -> check(k.keyword, k == sweepKeyword) { on -> sweepKeyword = if (on) k else null } }
+        }
+        val k = sweepKeyword ?: return
+        val plan = sweepPlan(s, reg, k)
+        line("${plan.pins.size} PINs: ${plan.pins.joinToString(", ") { it.pin }}")
+        line("Up to ${plan.pins.size * s.topN} rows, about ${plan.minutes} min. Blinkit left today: ${plan.remainingCap} rows.")
+        plan.problems.forEach { line("⚠ $it") }
+        val svc = ShelfService.instance
+        val creds = Secrets.load(this)
+        val unfinished = store.openRun() != null
+        if (unfinished) line("⚠ Close the unfinished run (section 3) before starting another")
+        button("Start sweep", enabled = ready && plan.canStart && svc != null && creds != null && !ShelfService.running && !unfinished) {
+            val ok = svc!!.startSweep(store, Bridge(creds!!.first, creds.second), s, plan)
+            message = if (ok) "Sweep started; Blinkit takes over the screen" else "A run is already going"
             render()
         }
     }

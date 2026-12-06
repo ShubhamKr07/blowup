@@ -18,7 +18,8 @@ import kotlin.concurrent.thread
 
 /** Hosts the run (only an Accessibility service can read and drive Blinkit) and the adb dump used for calibration. */
 class ShelfService : AccessibilityService() {
-    private var runner: Runner? = null
+    // Stops whichever run is going (brand audit or category sweep).
+    private var stopper: (() -> Unit)? = null
 
     // adb only (senders must hold DUMP): `adb shell am broadcast -a com.shubhamkr.blowup.DUMP`, then pull dump.json.
     private val dump = object : BroadcastReceiver() {
@@ -37,7 +38,7 @@ class ShelfService : AccessibilityService() {
     }
 
     private val stop = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) { runner?.stopRequested = true }
+        override fun onReceive(c: Context, i: Intent) { stopper?.invoke() }
     }
 
     override fun onServiceConnected() {
@@ -53,7 +54,7 @@ class ShelfService : AccessibilityService() {
     override fun onDestroy() { shutdown(); super.onDestroy() }
 
     private fun shutdown() {
-        runner?.stopRequested = true
+        stopper?.invoke()
         runCatching { unregisterReceiver(dump) }
         runCatching { unregisterReceiver(stop) }
         if (instance === this) instance = null
@@ -62,23 +63,33 @@ class ShelfService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() {}
 
-    /** Starts a run on a background thread; false if one is already running. */
+    /** Starts a brand audit on a background thread; false if a run is already going. */
     fun start(store: Store, bridge: Bridge, setup: Setup, plan: Plan, picked: List<Prospect>, region: String): Boolean {
+        val r = Runner(this, store, bridge, setup, plan, picked, region)
+        return launch({ r.stopRequested = true }) { r.run(it) }
+    }
+
+    /** Starts a category sweep on a background thread; false if a run is already going. */
+    fun startSweep(store: Store, bridge: Bridge, setup: Setup, plan: SweepPlan): Boolean {
+        val r = SweepRunner(this, store, bridge, setup, plan)
+        return launch({ r.stopRequested = true }) { r.run(it) }
+    }
+
+    private fun launch(stop: () -> Unit, job: ((String) -> Unit) -> String): Boolean {
         if (running) return false
         running = true
-        val r = Runner(this, store, bridge, setup, plan, picked, region)
-        runner = r
+        stopper = stop
         thread {
-            val result = try { r.run { notifyProgress(it, ongoing = true) } } catch (e: Exception) { "Run error: $e" }
+            val result = try { job { notifyProgress(it, ongoing = true) } } catch (e: Exception) { "Run error: $e" }
             status = result
             notifyProgress(result, ongoing = false)
-            runner = null
+            stopper = null
             running = false
         }
         return true
     }
 
-    fun stopRun() { runner?.stopRequested = true }
+    fun stopRun() { stopper?.invoke() }
 
     private fun notifyProgress(text: String, ongoing: Boolean) {
         status = text
