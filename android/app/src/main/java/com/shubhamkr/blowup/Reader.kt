@@ -162,7 +162,9 @@ class Reader(
     fun launch() {
         if (pace) Thread.sleep(3_000L + Random.nextLong(5_001))
         val i = svc.packageManager.getLaunchIntentForPackage(BLINKIT) ?: throw Unrecognised("Blinkit is not installed")
-        svc.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        // Fresh task: Blinkit would otherwise resume the last screen (a previous PIN's search results), where the
+        // location picker cannot be opened (2026-12-07 sweep, second PIN "Location not confirmed").
+        svc.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         if (!waitFor(15_000) { alone() }) waitAlone()
     }
 
