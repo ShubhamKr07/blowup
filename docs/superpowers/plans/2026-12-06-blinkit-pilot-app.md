@@ -28,10 +28,26 @@ Spec: `docs/superpowers/specs/2026-12-06-blinkit-pilot-app-design.md` (approved 
 ## Deviations from the spec (flagged for the owner)
 
 1. **Calibration dump kept** (spec 8 says the broadcast command interface is removed). The shipped service keeps one read-only op, `com.shubhamkr.blowup.DUMP`, that writes the current Blinkit screen and window list to the app's files folder. Only senders holding `android.permission.DUMP` (adb) can trigger it; it cannot click, type or scroll. Task 6 needs it to calibrate the Blinkit labels. The spike's `act`, `type`, `click` and `scroll` broadcast ops and gesture logging are removed.
-2. **Brand attribution ignores bracketed notes**: `belongs()` drops text in brackets from the brand name before the whole-word match, so "Test Rival (fictional)" matches a card named "Test Rival Sunscreen". Real brand names without brackets are unaffected.
-3. **SKU fallback order**: exact match in search, then the saved Blinkit link (when there is one), then near match (Listed N, flagged), then not found. The spec lists near match before the link; the link is the more exact source, so it is tried first.
+2. **Test-data marker ignored in brand matching**: `belongs()` ignores the literal text "(fictional)" in a brand name (the sheet's marker for test data), so the fixture's "Test Rival (fictional)" matches its competitor SKU "Test Rival Sunscreen 50g (fictional)". Any other bracketed text is matched as written.
+3. **Saved link must show the SKU** (an addition, not in the spec): the product page opened from a saved link counts only when one of its texts is the SKU (alone, or with another text as its pack size); otherwise Listed N, Notes "Saved link shows another product", flagged.
 4. **Screenshot names**: every character other than letters, digits, `.` and `-` becomes `_` (the spec replaces only `|`), because the Run ID's space and colon are unsafe in some Android storage paths.
 5. **Store tables are leaner** than spec 6 lists: `run(id, prospects, region, planned, ended)`, `chk(id, run, pos, label, state, reason)`, `outbox(id, chk, tab, row, sent)`. Counts and status are computed when the Runs row is built; nothing in the spec reads the extra columns.
+6. **One unfinished run at a time** (an addition): Start stays disabled while a run is not closed; the owner closes it with "Close as Partial" first. The outbox therefore only ever holds one run's rows.
+
+## Codex plan review (2026-12-06)
+
+Fixed in this plan:
+- The Accessibility service no longer limits `packageNames` to Blinkit, so the foreground guard sees other apps' windows (Task 6 still proves it with a floating window and split screen).
+- `Reader.waitFor` stops the run on a block screen seen while waiting; an error with a block screen behind it stops the run instead of resetting.
+- One unfinished run at a time (deviation 6); "Close as Partial" cannot run twice at once.
+- `Store.finish` changes only pending checks; a screenshot error after a check is saved cannot turn it into a failed check; failed sampled screenshots are counted in the end message.
+- Typing focuses the field, requires `ACTION_SET_TEXT` to succeed, refuses when several fields exist and none is focused, and verifies on a fresh read.
+- Spec order restored for SKUs (near match before the saved link); the link's page must show the SKU (deviation 3).
+- The secret is sent only to `https://script.google.com/macros/s/…/exec`; the redirect must stay on `script.googleusercontent.com` or `script.google.com` (unit-tested).
+- `launch()` is paced; zero-size click targets are skipped.
+- The brand-matching deviation is narrowed to the literal "(fictional)" marker.
+
+Not changed: field selection by resource id (Task 6 calibrates the labels against real dumps first); device-level tests beyond Tasks 6–7 (the dry run is the device test).
 
 ---
 
@@ -59,7 +75,7 @@ Spec: `docs/superpowers/specs/2026-12-06-blinkit-pilot-app-design.md` (approved 
 | `.../ShelfService.kt` | 4 | Hosts the run; notification with Stop; adb calibration dump (replaces the spike file) |
 | `.../MainActivity.kt` | 4 | Setup checklist, plan screen, run controls (replaces the spike file) |
 | `android/app/src/main/AndroidManifest.xml`, `res/xml/shelf_service.xml` | 4 | Permissions, Blinkit package visibility, screenshots, Blinkit-only service |
-| Tests: `Fixtures.kt`, `PlannerTest.kt`, `MatcherTest.kt` (2); `RowsTest.kt`, `SenderTest.kt` (3); `VerdictTest.kt` (4) | | |
+| Tests: `Fixtures.kt`, `PlannerTest.kt`, `MatcherTest.kt` (2); `RowsTest.kt`, `SenderTest.kt` (3); `VerdictTest.kt`, `BridgeTest.kt` (4) | | |
 
 All commands run from the repo root unless a step says otherwise. Android builds need `android/local.properties` with `sdk.dir=/Users/shubhamkr/Library/Android/sdk` (git-ignored); create it if missing.
 
@@ -197,7 +213,7 @@ git commit -m "Bridge: setup returns topN (TOPN) and checks it"
   - `data class N(text, desc, id: String, l, t, r, b: Int, editable: Boolean = false)` with `label`, `inside(o)`
   - `data class Card(name, size: String, price: Double?, mrp: Double?, inStock: Boolean, ad: Boolean, ratingCount: Int?)`
   - `enum class Match { EXACT, NEAR, NONE }`; `fun norm(s)`, `fun belongs(text, brand)`, `fun matchSku(sku, name, size): Match`, `fun money(s): Double?`, `fun count(s): Int?`
-  - `fun parseCards(nodes: List<N>): List<Card>`, `fun parseProductPage(nodes: List<N>): Card?`
+  - `fun parseCards(nodes: List<N>): List<Card>`, `fun parseProductPage(nodes: List<N>): Card?`, `fun pageShows(sku, nodes: List<N>): Boolean`
   - `data class Stats(bestRank: Int?, organic, sponsored, totalSponsored: Int, brandAt1: String, firstAd: Boolean)`; `fun searchStats(cards, topN, prospect, competitors): Stats`
 
 - [ ] **Step 1: Add the JVM test dependency**
@@ -395,6 +411,7 @@ class MatcherTest {
         assertTrue(belongs("Test Rival Sunscreen 50g (fictional)", RIVAL))
         assertFalse(belongs("Minimalistic Serum", "Minimalist"))
         assertFalse(belongs("Anything", ""))
+        assertFalse(belongs("Brand Serum", "Brand (India)")) // only the "(fictional)" marker is ignored
         assertFalse(belongs("Fixture Co Sunscreen", FIX)) // "test fixture co" is not in the card name
     }
 
@@ -446,6 +463,12 @@ class MatcherTest {
         )
         assertEquals(Card("", "", 299.0, 349.0, false, false, null), parseProductPage(page))
         assertNull(parseProductPage(listOf(n(text = "Home", l = 0, t = 0, r = 1, b = 1))))
+        val named = page + listOf(n(text = "Fixture Co Sunscreen SPF 50", l = 0, t = 0, r = 1, b = 1),
+            n(text = "50g", l = 0, t = 0, r = 1, b = 1), n(text = "Fixture Co", l = 0, t = 0, r = 1, b = 1))
+        assertTrue(pageShows(HERO1, named))
+        assertFalse(pageShows(HERO1, page + listOf(n(text = "Fixture Co", l = 0, t = 0, r = 1, b = 1)))) // brand label only
+        assertFalse(pageShows(HERO1, page + listOf(n(text = "Fixture Co Sunscreen SPF 50", l = 0, t = 0, r = 1, b = 1),
+            n(text = "100g", l = 0, t = 0, r = 1, b = 1)))) // other pack
     }
 
     @Test
@@ -550,9 +573,9 @@ enum class Match { EXACT, NEAR, NONE }
 /** Lower case, punctuation (except . and %) to spaces, single spaces. */
 fun norm(s: String) = s.lowercase().replace(Regex("[^a-z0-9.% ]"), " ").replace(Regex("\\s+"), " ").trim()
 
-/** True when [brand] appears in [text] as whole words, case, punctuation and bracketed notes like "(fictional)" ignored. */
+/** True when [brand] appears in [text] as whole words, case and punctuation ignored. The sheet's test-data marker "(fictional)" is ignored. */
 fun belongs(text: String, brand: String): Boolean {
-    val b = norm(brand.replace(Regex("\\(.*?\\)"), " "))
+    val b = norm(brand.replace("(fictional)", " ", ignoreCase = true))
     return b.isNotEmpty() && " ${norm(text)} ".contains(" $b ")
 }
 
@@ -600,6 +623,13 @@ fun parseProductPage(nodes: List<N>): Card? {
     val price = money(id("product_price")) ?: return null
     val oos = nodes.any { it.label.contains("Out of stock", true) || it.label.contains("Notify me", true) }
     return Card("", "", price, money(id("product_mrp")) ?: price, !oos, false, count(id("second_tag_view")))
+}
+
+/** The product page shows [sku]: one text on it is the SKU, alone or with another text as its pack size. */
+fun pageShows(sku: String, nodes: List<N>): Boolean {
+    val texts = nodes.map { it.text }.filter(String::isNotEmpty)
+    // ponytail: pairs every two texts (O(n²), ~200 nodes on a page); fine at this size.
+    return texts.any { name -> (texts + "").any { size -> matchSku(sku, name, size) == Match.EXACT } }
 }
 
 data class Stats(val bestRank: Int?, val organic: Int, val sponsored: Int, val totalSponsored: Int,
@@ -1115,6 +1145,7 @@ git commit -m "App: bridge rows and outbox sender, checked with the bridge's val
 **Files:**
 - Replace: `android/app/src/main/java/com/shubhamkr/blowup/Verdict.kt`, `ShelfService.kt`, `MainActivity.kt`
 - Replace: `android/app/src/test/java/com/shubhamkr/blowup/VerdictTest.kt`
+- Create: `android/app/src/test/java/com/shubhamkr/blowup/BridgeTest.kt`
 - Create: `Reader.kt`, `Blinkit.kt`, `Store.kt`, `Bridge.kt`, `Secrets.kt`, `Runner.kt` (same package directory)
 - Replace: `android/app/src/main/AndroidManifest.xml`, `android/app/src/main/res/xml/shelf_service.xml`
 - Modify: `docs/superpowers/specs/2026-12-06-blinkit-pilot-app-design.md` (status line; new section 13)
@@ -1123,13 +1154,14 @@ git commit -m "App: bridge rows and outbox sender, checked with the bridge's val
 - Consumes: everything Tasks 2–3 produce.
 - Produces (used by Tasks 5–8, on the tablet):
   - `Verdict.kt`: `data class Win(pkg: String?, type: Int, layer: Int)`, `val OVERLAYS: Set<String>`, `fun blinkitAlone(wins, appType): Boolean`, `fun changedBeyondChurn(before: List<Set<String>>, after: Set<String>): Boolean`, `fun headerMatches(header, p: Pin): Boolean`, `fun blockReason(texts: Collection<String>): String?`
+  - `Bridge.kt`: `fun bridgeUrlOk(u: String): Boolean`, `fun redirectOk(u: String): Boolean`; `Store.finish(...)` returns `Boolean` (false when the check was already finished)
   - `object BlinkitLabels` in `Blinkit.kt`: the only place Blinkit screen texts live (Task 6 calibrates it), plus `OVERLAYS` in `Verdict.kt`.
   - adb dump: `adb shell am broadcast -a com.shubhamkr.blowup.DUMP` writes `/sdcard/Android/data/com.shubhamkr.blowup/files/dump.json` (`windows` list and visible `nodes` of Blinkit's window).
   - Screenshots: `/sdcard/Android/data/com.shubhamkr.blowup/files/Pictures/<Run ID with non [0-9A-Za-z-] as _>/<check key with non [0-9A-Za-z.-] as _>.png`.
 
 The spike's `Verdict.kt` functions (`outcome`, the 3-argument `changedBeyondChurn`) and its broadcast command interface go away in this task; the new `ShelfService.kt` no longer uses them.
 
-- [ ] **Step 1: Replace the verdict test (fails: new functions do not exist yet)**
+- [ ] **Step 1: Replace the verdict test and add the bridge URL test (fail: new functions do not exist yet)**
 
 `android/app/src/test/java/com/shubhamkr/blowup/VerdictTest.kt`:
 
@@ -1181,9 +1213,38 @@ class VerdictTest {
 }
 ```
 
+`android/app/src/test/java/com/shubhamkr/blowup/BridgeTest.kt`:
 
-Run: `cd android && ./gradlew -q testDebugUnitTest --tests '*VerdictTest'; cd ..`
-Expected: compilation fails with `Unresolved reference` (`Win`, `blinkitAlone`, `headerMatches`, `blockReason`).
+```kotlin
+package com.shubhamkr.blowup
+
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BridgeTest {
+    @Test
+    fun secretGoesOnlyToAnAppsScriptWebApp() {
+        assertTrue(bridgeUrlOk("https://script.google.com/macros/s/AKfyEXAMPLE/exec"))
+        assertFalse(bridgeUrlOk("http://script.google.com/macros/s/AKfyEXAMPLE/exec"))
+        assertFalse(bridgeUrlOk("https://script.google.com.evil.example/macros/s/x/exec"))
+        assertFalse(bridgeUrlOk("https://evil.example/macros/s/x/exec"))
+        assertFalse(bridgeUrlOk("https://script.google.com/home"))
+        assertFalse(bridgeUrlOk("not a url"))
+    }
+
+    @Test
+    fun redirectMustStayOnAppsScriptHosts() {
+        assertTrue(redirectOk("https://script.googleusercontent.com/macros/echo?user_content_key=x"))
+        assertFalse(redirectOk("https://evil.example/echo"))
+        assertFalse(redirectOk("http://script.googleusercontent.com/macros/echo"))
+    }
+}
+```
+
+
+Run: `cd android && ./gradlew -q testDebugUnitTest --tests '*VerdictTest' --tests '*BridgeTest'; cd ..`
+Expected: compilation fails with `Unresolved reference` (`Win`, `blinkitAlone`, `headerMatches`, `blockReason`, `bridgeUrlOk`, `redirectOk`).
 
 - [ ] **Step 2: Replace `Verdict.kt`**
 
@@ -1300,13 +1361,15 @@ class Reader(
 
     fun texts(): Set<String> = snapshot().map { it.label }.filter(String::isNotEmpty).toSet()
 
+    /** Polls [cond] for up to [ms]; a block screen seen meanwhile stops the run (Blocked), never waited out. */
     fun waitFor(ms: Long, cond: () -> Boolean): Boolean {
         val end = System.currentTimeMillis() + ms
-        while (System.currentTimeMillis() < end) {
+        while (true) {
+            blockReason(texts())?.let { throw Blocked(it) }
             if (cond()) return true
+            if (System.currentTimeMillis() >= end) return false
             Thread.sleep(250)
         }
-        return cond()
     }
 
     /** Human pace (3-8 s), then: Blinkit alone on screen (else wait for the owner), and no block screen. */
@@ -1330,7 +1393,7 @@ class Reader(
     /** Clicks the first node matching [match] (never a password field); true when the screen then changed. */
     fun click(match: (N) -> Boolean): Boolean {
         guard()
-        val node = raw().firstOrNull { !it.isPassword && match(toN(it)) } ?: return false
+        val node = raw().firstOrNull { n -> !n.isPassword && toN(n).let { it.r > it.l && it.b > it.t && match(it) } } ?: return false
         val before = samples(::texts)
         val target = clickableAncestor(node) ?: node
         // Some apps reject ACTION_CLICK on nodes marked clickable; a real tap still works.
@@ -1345,11 +1408,12 @@ class Reader(
     fun type(text: String): Boolean {
         guard()
         val fields = raw().filter { it.isEditable && !it.isPassword }
-        val field = fields.firstOrNull { it.isFocused } ?: fields.singleOrNull() ?: return false
-        field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-        })
-        return waitFor(2_000) { field.refresh() && field.text?.toString() == text }
+        val field = fields.firstOrNull { it.isFocused } ?: fields.singleOrNull() ?: return false // several, none focused: refuse
+        field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            })) return false
+        return waitFor(2_000) { raw().any { it.isEditable && !it.isPassword && it.text?.toString() == text } }
     }
 
     /** Scrolls the largest scrollable list; true when texts inside that list changed (not the whole screen). */
@@ -1371,8 +1435,9 @@ class Reader(
         Thread.sleep(1_500)
     }
 
-    /** Brings Blinkit to the front from its launcher entry. */
+    /** Brings Blinkit to the front from its launcher entry (paced like every other action). */
     fun launch() {
+        if (pace) Thread.sleep(3_000L + Random.nextLong(5_001))
         val i = svc.packageManager.getLaunchIntentForPackage(BLINKIT) ?: throw Unrecognised("Blinkit is not installed")
         svc.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         if (!waitFor(15_000) { alone() }) waitAlone()
@@ -1496,21 +1561,22 @@ class Blinkit(private val r: Reader, private val topN: Int) {
         return seen.values.take(topN)
     }
 
-    /** Hero or competitor SKU check (F7): exact match in search, else the saved link, else not listed (flagged). */
+    /** Hero or competitor SKU check (F7): exact match in search; near match (flagged); the saved link, if it shows this SKU; else not listed (flagged). */
     fun checkSku(sku: String, link: String): SkuResult {
         val cards = search(sku)
         cards.firstOrNull { matchSku(sku, it.name, it.size) == Match.EXACT }?.let {
             return SkuResult(true, it.inStock, it.price, it.mrp, it.ratingCount, if (it.inStock) "" else "Out of stock shown", false)
         }
-        if (link.isNotEmpty()) {
-            r.openLink(link)
-            var page: Card? = null
-            if (!r.waitFor(10_000) { page = parseProductPage(r.snapshot()); page != null }) throw Unrecognised("product page")
-            val pg = page!!
-            return SkuResult(true, pg.inStock, pg.price, pg.mrp, pg.ratingCount, "Read from product link", false)
-        }
         cards.firstOrNull { matchSku(sku, it.name, it.size) == Match.NEAR }?.let {
             return SkuResult(false, null, null, null, null, "Near match: ${it.size}", true)
+        }
+        if (link.isNotEmpty()) {
+            r.openLink(link)
+            var nodes = emptyList<N>()
+            if (!r.waitFor(10_000) { nodes = r.snapshot(); parseProductPage(nodes) != null }) throw Unrecognised("product page")
+            if (!pageShows(sku, nodes)) return SkuResult(false, null, null, null, null, "Saved link shows another product", true)
+            val pg = parseProductPage(nodes)!!
+            return SkuResult(true, pg.inStock, pg.price, pg.mrp, pg.ratingCount, "Read from product link", false)
         }
         return SkuResult(false, null, null, null, null, "Not found in search; no Blinkit link", true)
     }
@@ -1573,10 +1639,12 @@ class Store(c: Context) : SQLiteOpenHelper(c, "runs.db", null, 1), Queue {
         }
     }
 
-    /** Marks a check done, flagged or failed and queues its rows, atomically. */
-    fun finish(checkId: Long, state: String, reason: String, rows: List<Pair<String, List<Any>>>) = tx { db ->
-        db.update("chk", ContentValues().apply { put("state", state); put("reason", reason) }, "id=?", arrayOf("$checkId"))
-        rows.forEach { (tab, row) -> queue(db, checkId, tab, row) }
+    /** Marks a pending check done, flagged or failed and queues its rows, atomically. A finished check is never changed. */
+    fun finish(checkId: Long, state: String, reason: String, rows: List<Pair<String, List<Any>>>): Boolean = tx { db ->
+        val n = db.update("chk", ContentValues().apply { put("state", state); put("reason", reason) },
+            "id=? AND state='pending'", arrayOf("$checkId"))
+        if (n == 1) rows.forEach { (tab, row) -> queue(db, checkId, tab, row) }
+        n == 1
     }
 
     fun queueRunRow(row: List<Any>) = tx { db -> queue(db, 0, RUNS, row) }
@@ -1660,6 +1728,18 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
+/** Only an Apps Script web app gets the secret. */
+fun bridgeUrlOk(u: String): Boolean = runCatching {
+    val url = URL(u)
+    url.protocol == "https" && url.host == "script.google.com" && url.path.startsWith("/macros/s/") && url.path.endsWith("/exec")
+}.getOrDefault(false)
+
+/** Apps Script answers from script.googleusercontent.com (or script.google.com); any other redirect is refused. */
+fun redirectOk(u: String): Boolean = runCatching {
+    val url = URL(u)
+    url.protocol == "https" && url.host in setOf("script.googleusercontent.com", "script.google.com")
+}.getOrDefault(false)
+
 /** The sheet bridge (docs/superpowers/specs/2026-12-05-sheet-bridge-design.md). Call off the main thread. */
 class Bridge(private val url: String, private val secret: String) : Send {
     fun setup(): JSONObject = call(JSONObject().put("op", "setup"))
@@ -1673,6 +1753,7 @@ class Bridge(private val url: String, private val secret: String) : Send {
     }
 
     private fun call(body: JSONObject): JSONObject {
+        if (!bridgeUrlOk(url)) throw IOException("not an Apps Script web app URL")
         body.put("secret", secret)
         var c = open(url).apply {
             requestMethod = "POST"
@@ -1683,6 +1764,7 @@ class Bridge(private val url: String, private val secret: String) : Send {
         // Apps Script runs doPost, then answers 302 to a URL that serves the result to a plain GET.
         if (c.responseCode in 300..399) {
             val next = c.getHeaderField("Location") ?: throw IOException("redirect without Location")
+            if (!redirectOk(next)) throw IOException("redirect to an unexpected host")
             c.disconnect()
             c = open(next)
         }
@@ -1815,6 +1897,7 @@ class Runner(
         var pin: String? = null
         var pinOk = false
         var resetFailed = false
+        var shotsFailed = 0
         for ((i, c) in plan.checks.withIndex()) {
             if (stopRequested) { stop = "Stopped by you"; break }
             progress("${i + 1}/${plan.checks.size} · ${c.pin.pin} · ${c.kind.name.lowercase()} ${c.item}")
@@ -1843,9 +1926,9 @@ class Runner(
                     store.finish(ids[i], if (r.flagged) "flagged" else "done", r.notes,
                         listOf(skuRow(ts, run.id, c, r, competitorPrice[slot])))
                 }
-                if (i in samples) {
+                if (i in samples) { // the check is already saved; a failed screenshot only counts as missing
                     val name = checkKey(run.id, c.pin.pin, c.item, c.prospects.first()).replace(Regex("[^0-9A-Za-z.-]"), "_")
-                    reader.screenshot(File(shotsDir(svc, run.id), "$name.png"))
+                    if (runCatching { reader.screenshot(File(shotsDir(svc, run.id), "$name.png")) }.getOrDefault(false) != true) shotsFailed++
                 }
                 resetFailed = false
             } catch (e: Blocked) {
@@ -1857,6 +1940,13 @@ class Runner(
                 stop = "Stopped by you while Blinkit was not in front"
                 break
             } catch (e: Exception) {
+                // A block screen behind the error stops the run; it is never reset past (spec 4.6).
+                val block = runCatching { blockReason(reader.texts()) }.getOrNull()
+                if (block != null) {
+                    store.finish(ids[i], "failed", "Block screen: $block", emptyList())
+                    stop = "Block screen ($block): run stopped, nothing was tried to get past it"
+                    break
+                }
                 store.finish(ids[i], "failed", e.message ?: e.toString(), emptyList())
                 // Reset: relaunch Blinkit and set the location again; a second failure in a row stops the run (spec 4.6).
                 if (resetFailed) { stop = "Screen still not recognised after a reset: ${e.message}"; break }
@@ -1866,7 +1956,8 @@ class Runner(
             val f = flush(store, bridge)
             if (f is Flush.Stop) { stop = f.why; break }
         }
-        return listOfNotNull(stop, closeRun(store, bridge, run)).joinToString(". ")
+        val shots = if (shotsFailed > 0) "$shotsFailed sampled screenshot(s) could not be saved" else null
+        return listOfNotNull(stop, shots, closeRun(store, bridge, run)).joinToString(". ")
     }
 }
 ```
@@ -2014,6 +2105,7 @@ class MainActivity : Activity() {
     private val pins = mutableSetOf<String>()
     private val keywords = mutableSetOf<String>()
     private var message = ""
+    private var closing = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -2049,8 +2141,8 @@ class MainActivity : Activity() {
         button("Save bridge details") {
             val u = url.text.toString().trim()
             val s = secret.text.toString().trim()
-            message = if (u.startsWith("https://") && s.length >= 32) { Secrets.save(this, u, s); "Bridge details saved" }
-            else "Enter the https URL and the 32+ character secret"
+            message = if (bridgeUrlOk(u) && s.length >= 32) { Secrets.save(this, u, s); "Bridge details saved" }
+            else "Enter the Apps Script web app URL (https://script.google.com/macros/s/…/exec) and the 32+ character secret"
             render()
         }
         val access = getSystemService(AccessibilityManager::class.java)
@@ -2111,7 +2203,10 @@ class MainActivity : Activity() {
         plan.problems.forEach { line("⚠ $it") }
         val svc = ShelfService.instance
         val creds = Secrets.load(this)
-        button("Start run", enabled = ready && plan.canStart && svc != null && creds != null && !ShelfService.running) {
+        // One run at a time in the outbox: an unfinished run must be closed first.
+        val unfinished = store.openRun() != null
+        if (unfinished) line("⚠ Close the unfinished run (section 3) before starting another")
+        button("Start run", enabled = ready && plan.canStart && svc != null && creds != null && !ShelfService.running && !unfinished) {
             val ok = svc!!.start(store, Bridge(creds!!.first, creds.second), s, plan, chosen, reg)
             message = if (ok) "Run started; Blinkit takes over the screen" else "A run is already going"
             render()
@@ -2126,11 +2221,13 @@ class MainActivity : Activity() {
         val open = store.openRun()
         if (open != null && !ShelfService.running) {
             line("Unfinished run ${open.id}")
-            button("Close as Partial") {
+            button(if (closing) "Closing…" else "Close as Partial", enabled = !closing) {
                 val creds = Secrets.load(this) ?: return@button
+                closing = true
+                render()
                 thread {
                     val result = closeRun(store, Bridge(creds.first, creds.second), open)
-                    runOnUiThread { message = result; render() }
+                    runOnUiThread { closing = false; message = result; render() }
                 }
             }
         }
@@ -2238,24 +2335,23 @@ class MainActivity : Activity() {
     android:canRetrieveWindowContent="true"
     android:canPerformGestures="true"
     android:canTakeScreenshot="true"
-    android:notificationTimeout="100"
-    android:packageNames="com.grofers.customerapp" />
+    android:notificationTimeout="100" />
 ```
 
 
 - [ ] **Step 9: Build and run every test**
 
 Run: `cd android && ./gradlew -q assembleDebug testDebugUnitTest 2>&1 | grep -E '^e:|^w:|FAILED'; cd ..`
-Expected: no output (no errors, no warnings, no failures); `android/app/build/outputs/apk/debug/app-debug.apk` exists; test results show 29 tests (Planner 7, Matcher 6, Rows 6, Sender 6, Verdict 4), 0 failures. Then rerun `node scripts/bridge/check_rows.js android/app/build/rows-sample.json`: `7 rows, 0 refused`.
+Expected: no output (no errors, no warnings, no failures); `android/app/build/outputs/apk/debug/app-debug.apk` exists; test results show 31 tests (Planner 7, Matcher 6, Rows 6, Sender 6, Verdict 4, Bridge 2), 0 failures. Then rerun `node scripts/bridge/check_rows.js android/app/build/rows-sample.json`: `7 rows, 0 refused`.
 
 - [ ] **Step 10: Record the deviations in the spec**
 
-In `docs/superpowers/specs/2026-12-06-blinkit-pilot-app-design.md`, change line 3 to `Date: 2026-12-06. Status: approved 2026-12-06.` and append a section `## 13. Plan deviations (2026-12-06)` listing the five items of this plan's "Deviations from the spec" section, one bullet each, worded as there.
+In `docs/superpowers/specs/2026-12-06-blinkit-pilot-app-design.md`, change line 3 to `Date: 2026-12-06. Status: approved 2026-12-06.` and append a section `## 13. Plan deviations (2026-12-06)` listing the six items of this plan's "Deviations from the spec" section, one bullet each, worded as there.
 
 - [ ] **Step 11: Commit**
 
 ```bash
-git add android/app/src/main android/app/src/test/java/com/shubhamkr/blowup/VerdictTest.kt docs/superpowers/specs/2026-12-06-blinkit-pilot-app-design.md
+git add android/app/src/main android/app/src/test/java/com/shubhamkr/blowup/{VerdictTest,BridgeTest}.kt docs/superpowers/specs/2026-12-06-blinkit-pilot-app-design.md
 git commit -m "App: guarded Blinkit reader, run loop, local outbox, bridge client and screens"
 ```
 
@@ -2274,7 +2370,7 @@ Expected: `1 file pushed`.
   1. Files app › Download › `shelf-audit.apk` › Update/Install (it replaces the spike app; same package).
   2. Settings › Apps › Shelf Audit › ⋮ › Allow restricted settings (needed again after reinstall).
   3. Settings › Accessibility › Shelf Audit reader › On.
-  4. Open Shelf Audit: tap "Allow notifications"; paste the bridge web app URL and the bridge secret, tap "Save bridge details" (Claude never sees or types these).
+  4. Open Shelf Audit: tap "Allow notifications"; paste the bridge web app URL (`https://script.google.com/macros/s/…/exec`) and the bridge secret, tap "Save bridge details" (Claude never sees or types these).
   5. Tick the four HyperOS items once they are done (Autostart; Battery saver No restrictions; locked in recents; phone layout: Claude runs `adb shell wm size 1080x2400 && adb shell wm density 420` when asked).
 
 - [ ] **Step 3 (Claude): verify without reading the secret**
@@ -2306,7 +2402,7 @@ Check, and correct in `Blinkit.kt` / `Verdict.kt` only:
 - (b)/(c): `LOCATION_SEARCH` matches the field or its hint; a suggestion's label contains `110017` or "Malviya Nagar"; `CONFIRM` matches the confirm button after picking.
 - (f): `parseCards` on the dumped nodes yields cards (write the dump's nodes into a scratch JVM test locally if needed; do not commit real dumps).
 - (g): `product_price`, `product_mrp` ids present.
-- (h)/(i): `windows` lists the other app's package with type 1 (`TYPE_APPLICATION`); if its `pkg` is null, remove `android:packageNames` from `shelf_service.xml` (the guard needs other apps' packages) and dump again. Any System UI-like package of type 1 that is always present on HyperOS goes into `OVERLAYS`.
+- (h)/(i): `windows` lists the other app's window with type 1 (`TYPE_APPLICATION`) and its package. If the other app's window is missing from the list, stop and report: the guard cannot work on this device and the run must not start. A null package is safe (the guard treats it as not Blinkit). Any System UI-like package of type 1 that is always present on HyperOS goes into `OVERLAYS`.
 
 - [ ] **Step 3: Rebuild, retest, reinstall, commit**
 
