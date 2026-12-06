@@ -2,64 +2,44 @@ package com.shubhamkr.blowup
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VerdictTest {
-    private val pkg = "com.grofers.customerapp"
+    private val app = 1 // AccessibilityWindowInfo.TYPE_APPLICATION
 
     @Test
-    fun rejectedActionIsErrorEvenIfScreenChanged() {
-        assertEquals("error", outcome(acted = false, alreadyHeld = false, held = true, pkg = pkg, nowPkg = pkg).first)
+    fun blinkitMustBeTheOnlyAppOnScreen() {
+        assertTrue(blinkitAlone(listOf(Win(BLINKIT, app, 1)), app))
+        assertTrue(blinkitAlone(listOf(Win(BLINKIT, app, 1), Win(BLINKIT, app, 2)), app)) // stacked copies
+        assertTrue(blinkitAlone(listOf(Win(BLINKIT, app, 1), Win("com.android.systemui", app, 9)), app))
+        assertTrue(blinkitAlone(listOf(Win(BLINKIT, app, 1), Win("com.android.launcher", 3, 9)), app)) // not an app window
+        assertFalse(blinkitAlone(listOf(Win(BLINKIT, app, 1), Win("com.whatsapp", app, 5)), app)) // floating window above
+        assertFalse(blinkitAlone(listOf(Win("com.whatsapp", app, 1), Win(BLINKIT, app, 5)), app)) // split screen
+        assertFalse(blinkitAlone(listOf(Win("com.android.systemui", app, 1)), app))
+        assertFalse(blinkitAlone(emptyList(), app))
     }
 
     @Test
-    fun alreadyTrueBeforeActionIsInconclusive() {
-        assertEquals("inconclusive", outcome(acted = true, alreadyHeld = true, held = true, pkg = pkg, nowPkg = pkg).first)
+    fun rotatingTextIsNotAChange() {
+        val before = listOf(setOf("Home", "Search \"milk\""), setOf("Home", "Search \"eggs\""), setOf("Home", "Search \"bread\""))
+        assertFalse(changedBeyondChurn(before, setOf("Home", "Search \"rice\"")))
+        assertTrue(changedBeyondChurn(before, setOf("Results", "Search \"rice\"")))
     }
 
     @Test
-    fun leavingTheAppIsInconclusive() {
-        val (status, reason) = outcome(acted = true, alreadyHeld = false, held = true, pkg = pkg, nowPkg = "com.android.launcher")
-        assertEquals("inconclusive", status)
-        assertTrue(reason.contains("com.android.launcher"))
+    fun headerCheck() {
+        assertTrue(headerMatches("Delivery in 8 minutes · Saket, New Delhi 110017", DELHI))
+        assertTrue(headerMatches("HOME - Malviya Nagar, Delhi", DELHI))
+        assertFalse(headerMatches("Koramangala, Bengaluru 560034", DELHI))
     }
 
     @Test
-    fun acceptedActionWithoutEffectIsInconclusive() {
-        assertEquals("inconclusive", outcome(acted = true, alreadyHeld = false, held = false, pkg = pkg, nowPkg = pkg).first)
-    }
-
-    @Test
-    fun acceptedActionWithEffectIsOk() {
-        assertEquals("ok" to "", outcome(acted = true, alreadyHeld = false, held = true, pkg = pkg, nowPkg = pkg))
-    }
-
-    @Test
-    fun bannerChurnAloneIsNotAChange() {
-        val b1 = setOf("Search", "Banner 1")
-        val b2 = setOf("Search", "Banner 2")
-        val after = setOf("Search", "Banner 3")
-        assertFalse(changedBeyondChurn(b1, b2, after))
-    }
-
-    @Test
-    fun realChangeAlongsideChurnIsAChange() {
-        val b1 = setOf("Search", "Banner 1")
-        val b2 = setOf("Search", "Banner 2")
-        val after = setOf("sunscreen", "Banner 3")
-        assertTrue(changedBeyondChurn(b1, b2, after))
-    }
-
-    @Test
-    fun addOnlyChangeIsNotCountedSoItCannotFalselyPass() {
-        val s = setOf("Search", "Cart")
-        assertFalse(changedBeyondChurn(s, s, s + "New sheet"))
-    }
-
-    @Test
-    fun stillScreenWithNoChangeIsNotAChange() {
-        val s = setOf("Search", "Cart")
-        assertFalse(changedBeyondChurn(s, s, s))
+    fun blockScreens() {
+        assertEquals("captcha", blockReason(listOf("Please complete the CAPTCHA")))
+        assertEquals("login wall", blockReason(listOf("Login", "Enter mobile number", "Continue")))
+        assertNull(blockReason(listOf("Login", "Enter mobile number", "Skip login")))
+        assertNull(blockReason(listOf("sunscreen", "ADD")))
     }
 }

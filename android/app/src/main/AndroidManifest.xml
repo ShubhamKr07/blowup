@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Lets the app see whether Blinkit is installed and open it (Android 11+ package visibility). -->
+    <queries>
+        <package android:name="com.grofers.customerapp" />
+    </queries>
     <application android:label="Shelf Audit" android:allowBackup="false">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>

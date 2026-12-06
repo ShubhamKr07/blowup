@@ -1,6 +1,6 @@
 # Milestone 3b: Blinkit pilot app (design)
 
-Date: 2026-12-06. Status: draft for review.
+Date: 2026-12-06. Status: approved 2026-12-06.
 PRD: Claude Docs 5xhmAEymLCBQkBwyUBG7BY, milestone "Pilot: one app, one region" (all PRD suggestions approved 2026-12-06).
 Builds on: `docs/spike/2026-12-04-feasibility-findings.md` (reader, Blinkit findings, known limits) and the live sheet bridge (`docs/superpowers/specs/2026-12-05-sheet-bridge-design.md`).
 
@@ -129,3 +129,12 @@ Per run, 20 checks (or all, if fewer) are sampled at random when the plan is bui
   - Rows the bridge refuses (`invalid_rows`) make their checks failed, so the Runs row can always close.
   - The foreground guard requires Blinkit's exact package on top, with unit tests.
   - The Top N bridge change is ordered first.
+
+## 13. Plan deviations (2026-12-06)
+
+- **Calibration dump kept** (spec 8 says the broadcast command interface is removed). The shipped service keeps one read-only op, `com.shubhamkr.blowup.DUMP`, that writes the current Blinkit screen and window list to the app's files folder. Only senders holding `android.permission.DUMP` (adb) can trigger it; it cannot click, type or scroll. Task 6 needs it to calibrate the Blinkit labels. The spike's `act`, `type`, `click` and `scroll` broadcast ops and gesture logging are removed.
+- **Test-data marker ignored in brand matching**: `belongs()` ignores the literal text "(fictional)" in a brand name (the sheet's marker for test data), so the fixture's "Test Rival (fictional)" matches its competitor SKU "Test Rival Sunscreen 50g (fictional)". Any other bracketed text is matched as written.
+- **Saved link must show the SKU** (an addition, not in the spec): the product page opened from a saved link counts only when one of its texts is the SKU (alone, or with another text as its pack size); otherwise Listed N, Notes "Saved link shows another product", flagged.
+- **Screenshot names**: every character other than letters, digits, `.` and `-` becomes `_` (the spec replaces only `|`), because the Run ID's space and colon are unsafe in some Android storage paths.
+- **Store tables are leaner** than spec 6 lists: `run(id, prospects, region, planned, ended)`, `chk(id, run, pos, label, state, reason)`, `outbox(id, chk, tab, row, sent)`. Counts and status are computed when the Runs row is built; nothing in the spec reads the extra columns.
+- **One unfinished run at a time** (an addition): Start stays disabled while a run is not closed; the owner closes it with "Close as Partial" first. The outbox therefore only ever holds one run's rows.
