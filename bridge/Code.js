@@ -61,11 +61,11 @@ function schemaProblems(ss, tabs) {
       if (!sh.getRange(a1).getFormula()) schema.push(name + "!" + a1 + " has no formula");
     });
   });
-  ["WINDOW", "DAILY_CAP"].forEach(function (n, i) {
-    var rg = ss.getRangeByName(n);
-    var want = i === 0 ? "B61" : "B62";
+  [["WINDOW", "B61"], ["DAILY_CAP", "B62"], ["TOPN", "B31"]].forEach(function (p) {
+    var n = p[0], want = p[1], rg = ss.getRangeByName(n);
     if (!rg || rg.getSheet().getName() !== "Start Here" || rg.getA1Notation() !== want) schema.push(n + " must point to 'Start Here'!" + want);
     else if (!(typeof rg.getValue() === "number" && rg.getValue() > 0)) schema.push(n + " must be a positive number");
+    else if (n === "TOPN" && !Number.isInteger(rg.getValue())) schema.push("TOPN must be a whole number");
   });
   if (Object.keys(headers).length) return { ok: false, error: "headers_mismatch", details: headers };
   if (schema.length) return { ok: false, error: "schema_broken", details: schema };
@@ -110,7 +110,8 @@ function setupOp() {
   return {
     ok: true,
     headers: headers,
-    settings: { window: ss.getRangeByName("WINDOW").getValue(), dailyCap: ss.getRangeByName("DAILY_CAP").getValue() },
+    settings: { window: ss.getRangeByName("WINDOW").getValue(), dailyCap: ss.getRangeByName("DAILY_CAP").getValue(),
+      topN: ss.getRangeByName("TOPN").getValue() },
     prospects: objects(LIB_READ_TABS["Prospects"].headers, c.prospects.filter(function (r) { return r[18] === "Ready for audit"; })),
     keywords: objects(LIB_READ_TABS["Keywords"].headers, c.keywords),
     regions: objects(LIB_READ_TABS["Regions & PINs"].headers, c.regions),

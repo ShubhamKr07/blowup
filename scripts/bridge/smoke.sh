@@ -25,7 +25,7 @@ got = r.get("error") or ("ok" if r.get("ok") else "?")
 bad = [] if got == want else ["status " + got]
 for c in checks:
     if c == "setup":
-        if r.get("settings") != {"window": 30, "dailyCap": 100}: bad.append("settings %s" % r.get("settings"))
+        if r.get("settings") != {"window": 30, "dailyCap": 100, "topN": 10}: bad.append("settings %s" % r.get("settings"))
         if any(h != "ok" for h in r.get("headers", {"-": "missing"}).values()): bad.append("headers %s" % r.get("headers"))
         if any(p.get("Brand") == "Test: Fixture Co (fictional)" for p in r.get("prospects", [])): bad.append("fixture listed")
         if not isinstance(r.get("today"), dict): bad.append("today missing")

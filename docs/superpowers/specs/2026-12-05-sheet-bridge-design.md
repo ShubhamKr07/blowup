@@ -28,12 +28,12 @@ The secret is compared before anything is read. It lives in Script Properties as
 Request: `{"secret", "op": "setup"}`. Response:
 
 - `headers`: per tab, `ok` or the differences. Checked tabs: Availability Log, Search Log, Competitor Availability Log, Runs, Prospects (row 4), Keywords, Regions & PINs. Expected names live in `Lib.js` (section 3), copied from the sheet as it stands after milestone 2.
-- `settings`: `window` (Start Here B61, named range WINDOW) and `dailyCap` (B62, DAILY_CAP).
+- `settings`: `window` (Start Here B61, named range WINDOW), `dailyCap` (B62, DAILY_CAP) and `topN` (B31, TOPN; added in milestone 3b).
 - `prospects`: Prospects rows whose Status (column S) is exactly `Ready for audit`, as objects keyed by header name. The test prospect (Status `Test fixture`) is never returned.
 - `keywords`, `regions`: all data rows of Keywords and Regions & PINs, keyed by header name.
 - `today`: checks already logged today (Asia/Kolkata date of the Run ID) per platform, counting rows of the three logs. The app uses it to enforce DAILY_CAP; the bridge does not enforce the cap.
 
-- Schema integrity: named ranges WINDOW and DAILY_CAP exist, point to 'Start Here'!B61 and B62, and hold positive numbers; the header cells of the formula columns still hold formulas (Availability Log S1:T1, Search Log R1:U1 and X1:Y1, Runs H1:J1). Otherwise `error: schema_broken`.
+- Schema integrity: named ranges WINDOW, DAILY_CAP and TOPN exist, point to 'Start Here'!B61, B62 and B31, and hold positive numbers (TOPN a whole number); the header cells of the formula columns still hold formulas (Availability Log S1:T1, Search Log R1:U1 and X1:Y1, Runs H1:J1). Otherwise `error: schema_broken`.
 
 If any header differs, `ok` is false with `error: headers_mismatch`; the app must refuse to start a run. `append` runs the same header and schema checks for its tab.
 
@@ -117,7 +117,7 @@ Unit (Node, `node --test bridge/test/lib.test.js`):
 Live smoke (`scripts/bridge/smoke.sh`, reads `bridge/.env`), on the live sheet with the test prospect:
 
 1. Wrong secret → `unauthorized`.
-2. `setup` → headers ok, settings 30 and 100, today's counts, test prospect absent from `prospects`.
+2. `setup` → headers ok, settings 30, 100 and 10, today's counts, test prospect absent from `prospects`.
 3. `append` 2 Availability, 1 Competitor Availability, 2 Search rows and 1 Runs row for `Test: Fixture Co (fictional)` under a test Run ID → all `written`.
 4. Through the connector: rows sit below row 12 (logs) / row 6 (Runs); Run ID, PIN and timestamp stored as text; Search R:U and the helper columns compute without errors.
 5. Re-send the same batches → all keys `skipped`, no new rows.
