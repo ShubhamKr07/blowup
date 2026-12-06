@@ -5,5 +5,5 @@
     android:accessibilityFlags="flagReportViewIds|flagIncludeNotImportantViews|flagRetrieveInteractiveWindows"
     android:canRetrieveWindowContent="true"
     android:canPerformGestures="true"
-    android:notificationTimeout="100"
-    android:packageNames="com.grofers.customerapp,com.zeptoconsumerapp,in.swiggy.android.instamart" />
+    android:canTakeScreenshot="true"
+    android:notificationTimeout="100" />

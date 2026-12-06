@@ -27,4 +27,6 @@ kotlin {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    // Android's org.json is a stub in JVM tests; this is the same API.
+    testImplementation("org.json:json:20240303")
 }
