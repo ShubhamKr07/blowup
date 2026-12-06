@@ -150,3 +150,4 @@ Per run, 20 checks (or all, if fewer) are sampled at random when the plan is bui
 - The accessibility window list can be stale on its first read; the reader clears the cache before reading windows.
 - A product page opened from search stayed on a placeholder screen in two tries, so the product-page fields could not be checked. The pilot leaves the Blinkit link columns blank (SKUs are matched by search only) until a saved link is tested.
 - None of the 33 captured Blinkit screens tripped the block-screen check.
+- Foreground guard on HyperOS: split screen (Blinkit + Play Store) and a floating Play Store window over Blinkit both list the other app as an application window, so the guard pauses the run. Settings refuses split screen and floating windows. Blinkit alone passes.
