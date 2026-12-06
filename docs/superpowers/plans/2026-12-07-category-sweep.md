@@ -143,8 +143,8 @@ Add a sheet `Sweep Board`.
 - A2 `Keyword`; B2: `=IFERROR(MID(XLOOKUP(B1,Runs!A2:A,Runs!B2:B),8,200),"")`
 - A3 `Top N read`; B3: `=TOPN`
 - A4 `PINs planned`; B4: `=IFERROR(XLOOKUP(B1,Runs!A2:A,Runs!D2:D),"")`
-- A5 `PINs Complete`; B5: `=IFERROR(COUNTUNIQUE(FILTER('Sweep Log'!F2:F,'Sweep Log'!V2:V=B1,'Sweep Log'!S2:S="Complete")),0)`
-- A6 `PINs Partial`; B6: `=IFERROR(COUNTUNIQUE(FILTER('Sweep Log'!F2:F,'Sweep Log'!V2:V=B1,'Sweep Log'!S2:S="Partial")),0)`
+- A5 `PINs Complete`; B5: `=IFERROR(ROWS(UNIQUE(FILTER('Sweep Log'!F2:F,'Sweep Log'!V2:V=B1,'Sweep Log'!S2:S="Complete"))),0)`
+- A6 `PINs Partial`; B6: `=IFERROR(ROWS(UNIQUE(FILTER('Sweep Log'!F2:F,'Sweep Log'!V2:V=B1,'Sweep Log'!S2:S="Partial"))),0)`
 - A7 `PINs Failed`; B7: `=IFERROR(XLOOKUP(B1,Runs!A2:A,Runs!F2:F),"")`
 - A8 `Slots to resolve`; B8: `=COUNTIFS('Sweep Log'!V2:V,B1,'Sweep Log'!Q2:Q,"(*)")`
 - A9: `=IF(B8>0,"Board incomplete: resolve these first (Brands tab, column E)","")`
@@ -159,9 +159,9 @@ Add a sheet `Sweep Board`.
  roster, IFERROR(FILTER(Brands!B2:B, Brands!C2:C=cat, Brands!B2:B<>""),"-"),
  seen, IFERROR(FILTER(br, run=rid, LEFT(br,1)<>"("),"-"),
  b, IFERROR(UNIQUE(FILTER(VSTACK(roster,seen), VSTACK(roster,seen)<>"-")),""),
- org, MAP(b, LAMBDA(x, IFERROR(COUNTUNIQUE(FILTER(pin, run=rid, rd="Complete", br=x, ad="N")),0))),
+ org, MAP(b, LAMBDA(x, IFERROR(ROWS(UNIQUE(FILTER(pin, run=rid, rd="Complete", br=x, ad="N"))),0))),
  borg, MAP(b, LAMBDA(x, IFERROR(MIN(FILTER(slot, run=rid, rd="Complete", br=x, ad="N")),""))),
- pres, MAP(b, LAMBDA(x, IFERROR(COUNTUNIQUE(FILTER(pin, run=rid, rd="Complete", br=x)),0))),
+ pres, MAP(b, LAMBDA(x, IFERROR(ROWS(UNIQUE(FILTER(pin, run=rid, rd="Complete", br=x))),0))),
  ncomp, MAP(b, LAMBDA(x, $B$5)),
  best, MAP(b, LAMBDA(x, IFERROR(MIN(FILTER(slot, run=rid, rd="Complete", br=x)),""))),
  avg, MAP(b, LAMBDA(x, IFERROR(ROUND(AVERAGE(FILTER(slot, run=rid, rd="Complete", br=x)),1),""))),
@@ -1403,3 +1403,11 @@ Pick the run in Sweep Board B1. Report the top brands by organic presence, their
 | High: row matching ignores the Ad badge | Cards match on the badge whenever both sightings show the card's top; test `rowsThatDifferOnlyByTheAdBadgeDoNotJoin`. (Putting the badge in the signature unconditionally would break every overlap, since top-cut cards lose it.) |
 | Medium: board breaks when every PIN fails | The category now comes from Keywords for the run's keyword; a run with no brands shows a message; Task 2 step 5 checks the all-failed case. |
 | Medium: PIN details keyed by PIN only | `ctx.pins` is keyed by region and PIN; test for the same PIN in two regions. |
+
+## Task 2 as built (2026-12-07)
+
+- Owner OK given, with two additions: Data Dictionary section for the three tabs (rows 193-232) and a Brands Category dropdown fed from Categories A4:A50.
+- Board formula fix found by the Step 5 test: `COUNTUNIQUE(FILTER(...))` counts FILTER's no-match error as one value, so absent brands showed "seen at 1". Replaced with `ROWS(UNIQUE(FILTER(...)))` inside IFERROR (formulas above already updated).
+- Sweep Log A, F, V, W formatted as plain text so hand-typed timestamps and Run IDs are not turned into dates (the bridge writes RAW and is unaffected). Sweep Board helper column Z hidden.
+- Step 5 results: test run 2 Complete, 1 Partial, 1 to resolve, Minimalist first (organic 2, best 1, avg 1.5), Dot & Key organic 0, seen 1, not seen 560034, ad share 50%, Hyphen seen 0 with 100% ad share; all-failed case shows 0/0/3 and the full roster at 0. Temporary rows removed.
+- Bridge redeployed: setup reports all 9 tab headers ok, 27 brands, topN 10; `smoke.sh setup` passes.
