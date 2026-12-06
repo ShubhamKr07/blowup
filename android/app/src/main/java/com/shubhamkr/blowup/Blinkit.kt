@@ -15,6 +15,16 @@ object BlinkitLabels {
     val POPUPS = arrayOf("Skip login", "Ok, got it!", "Close")
     /** Nodes whose bottom edge is above this (px, phone layout 1080x2400) form the header; the search bar (y 316+) is below it. */
     const val HEADER_MAX_Y = 300
+    /** Search results scroll under the search bar: a card whose top is at or above this is cut and may have lost its Ad badge. */
+    const val LIST_TOP_Y = 258
+    /** Cards cut to under this height are ignored on that screen (sweep row reading); rows are about 920 px tall. */
+    const val MIN_ROW_PX = 300
+    /** Shown above results when Blinkit had nothing for the query and shows other products instead. */
+    const val FALLBACK = "Showing results for"
+    /** Sweep scroll: a slow swipe up (1.5 s) moves the results about 470 px with no fling (calibration 2026-12-07). */
+    const val NUDGE_X = 540f
+    const val NUDGE_FROM_Y = 1900f
+    const val NUDGE_TO_Y = 1400f
 }
 
 /** Blinkit steps (spec 5). Throws Blocked / NotInFront / Unrecognised; the runner decides what they mean for the run. */
@@ -60,6 +70,37 @@ class Blinkit(private val r: Reader, private val topN: Int) {
             r.scroll()
         }
         return seen.values.take(topN)
+    }
+
+    /**
+     * Category sweep read (sweep spec 4): N slots in reading order, joined screen by screen. Stops as Partial when the
+     * rows cannot be joined in exactly one way, or after three scrolls add nothing. [firstScreen] runs once, on the
+     * first screen of results (the PIN's screenshot).
+     */
+    fun sweep(q: String, firstScreen: () -> Unit = {}): SweepRead {
+        openSearch()
+        if (!r.type(q)) throw Unrecognised("search field")
+        if (r.keyboardShown()) r.back()
+        if (!r.waitFor(10_000) { parseCards(r.snapshot()).isNotEmpty() }) {
+            blockReason(r.texts())?.let { throw Blocked(it) }
+            return SweepRead(emptyList(), false, "No results read")
+        }
+        if (r.texts().any { it.startsWith(L.FALLBACK) }) return SweepRead(emptyList(), false, "Blinkit showed other products (no results for \"$q\")")
+        val slots = Slots()
+        var idle = 0
+        var first = true
+        while (true) {
+            val join = slots.join(screenRows(r.snapshot()))
+            if (first) { first = false; firstScreen() }
+            when (join) {
+                Join.LOST -> return SweepRead(slots.take(topN), false, "Read stopped: row alignment lost")
+                Join.AMBIGUOUS -> return SweepRead(slots.take(topN), false, "Read stopped: rows repeat, alignment unclear")
+                Join.NO_PROGRESS -> if (++idle >= 3) return SweepRead(slots.take(topN), false, "Only ${slots.count} results (end of list not confirmed)")
+                Join.ADDED -> idle = 0
+            }
+            if (slots.count >= topN) return SweepRead(slots.take(topN), true, "")
+            r.nudge()
+        }
     }
 
     /** Hero or competitor SKU check (F7): exact match in search; near match (flagged); the saved link, if it shows this SKU; else not listed (flagged). */

@@ -17,8 +17,12 @@ data class Pin(val region: String, val city: String, val pin: String, val area: 
 
 data class Keyword(val category: String, val keyword: String, val type: String, val prospect: String, val tier: String)
 
+/** A Brands tab row: a product name containing [alias] (whole words) is [brand]; [category] puts it on that roster. */
+data class BrandAlias(val alias: String, val brand: String, val category: String)
+
 data class Setup(val prospects: List<Prospect>, val pins: List<Pin>, val keywords: List<Keyword>,
-                 val dailyCap: Int, val topN: Int, val today: Map<String, Int>)
+                 val dailyCap: Int, val topN: Int, val today: Map<String, Int>,
+                 val brands: List<BrandAlias> = emptyList())
 
 /** The bridge's `setup` reply (objects keyed by the sheet's header names) as typed values. Inactive keywords are dropped. */
 fun parseSetup(j: JSONObject): Setup {
@@ -46,5 +50,8 @@ fun parseSetup(j: JSONObject): Setup {
         dailyCap = settings.getInt("dailyCap"),
         topN = settings.getInt("topN"),
         today = today.keys().asSequence().associateWith { today.getInt(it) },
+        // Optional so the app still loads a setup from a bridge without the Brands tab.
+        brands = if (j.has("brands")) list("brands").map { b -> BrandAlias(b.s("Alias"), b.s("Brand"), b.s("Category")) }
+            .filter { it.alias.isNotEmpty() && it.brand.isNotEmpty() } else emptyList(),
     )
 }

@@ -1,0 +1,2104 @@
+{
+"nodes": [
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "0,0,1080,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "0,0,1080,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "0,0,1080,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/action_bar_root",
+"editable": false,
+"bounds": "0,0,1080,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "android:id/content",
+"editable": false,
+"bounds": "0,0,1080,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "0,0,1080,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/container",
+"editable": false,
+"bounds": "0,0,1080,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "0,0,1080,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/fl_search_bar",
+"editable": false,
+"bounds": "0,0,1080,258"
+},
+{
+"text": "",
+"desc": "Search for atta, dal, coke and more",
+"id": "com.grofers.customerapp:id/qd_search_bar",
+"editable": false,
+"bounds": "16,70,1064,258"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/container",
+"editable": false,
+"bounds": "16,70,1064,258"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/z_search_bar",
+"editable": false,
+"bounds": "16,70,1064,258"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/vsearch_parent",
+"editable": false,
+"bounds": "26,101,1054,227"
+},
+{
+"text": "",
+"desc": "Navigate up",
+"id": "com.grofers.customerapp:id/leftIcon",
+"editable": false,
+"bounds": "47,130,112,198"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/frame_layout",
+"editable": false,
+"bounds": "128,133,841,195"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/textView",
+"editable": false,
+"bounds": "128,133,841,195"
+},
+{
+"text": "sunscreen",
+"desc": "",
+"id": "com.grofers.customerapp:id/edittext",
+"editable": true,
+"bounds": "128,138,831,190"
+},
+{
+"text": "",
+"desc": "Clear all",
+"id": "com.grofers.customerapp:id/iconCross",
+"editable": false,
+"bounds": "873,139,923,189"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/micSep",
+"editable": false,
+"bounds": "944,127,946,201"
+},
+{
+"text": "",
+"desc": "Double tap to voice search",
+"id": "com.grofers.customerapp:id/right_container",
+"editable": false,
+"bounds": "946,101,1054,227"
+},
+{
+"text": "",
+"desc": "Voice search button",
+"id": "com.grofers.customerapp:id/iconMic",
+"editable": false,
+"bounds": "946,101,1054,227"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/fl_container",
+"editable": false,
+"bounds": "0,258,1080,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/container",
+"editable": false,
+"bounds": "0,258,1080,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/swipe_refresh_layout",
+"editable": false,
+"bounds": "0,258,1080,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/rv_container",
+"editable": false,
+"bounds": "0,258,1080,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/sticky_overlay",
+"editable": false,
+"bounds": "0,258,1080,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/sticky_header",
+"editable": false,
+"bounds": "0,258,1080,642"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "0,258,1080,480"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "0,258,1080,480"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/tab_layout",
+"editable": false,
+"bounds": "0,258,1080,480"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "0,258,1080,480"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "38,258,195,480"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "38,258,195,480"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/container",
+"editable": false,
+"bounds": "42,258,191,443"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_container",
+"editable": false,
+"bounds": "57,262,176,381"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image",
+"editable": false,
+"bounds": "57,264,176,381"
+},
+{
+"text": "",
+"desc": "All",
+"id": "com.grofers.customerapp:id/title",
+"editable": false,
+"bounds": "98,391,135,428"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "205,258,362,480"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "205,258,362,480"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/container",
+"editable": false,
+"bounds": "209,258,358,443"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_container",
+"editable": false,
+"bounds": "224,262,343,381"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image",
+"editable": false,
+"bounds": "224,285,343,381"
+},
+{
+"text": "",
+"desc": "Dry skin",
+"id": "com.grofers.customerapp:id/title",
+"editable": false,
+"bounds": "229,391,339,428"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "372,258,529,480"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "372,258,529,480"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/container",
+"editable": false,
+"bounds": "376,258,525,443"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_container",
+"editable": false,
+"bounds": "391,262,510,381"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image",
+"editable": false,
+"bounds": "391,285,510,381"
+},
+{
+"text": "",
+"desc": "Spf 50",
+"id": "com.grofers.customerapp:id/title",
+"editable": false,
+"bounds": "406,391,495,428"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "539,258,696,480"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "539,258,696,480"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/container",
+"editable": false,
+"bounds": "543,258,692,443"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_container",
+"editable": false,
+"bounds": "558,262,677,381"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image",
+"editable": false,
+"bounds": "558,285,677,381"
+},
+{
+"text": "",
+"desc": "Korean",
+"id": "com.grofers.customerapp:id/title",
+"editable": false,
+"bounds": "569,391,667,428"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "706,258,863,480"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "706,258,863,480"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/container",
+"editable": false,
+"bounds": "710,258,859,443"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_container",
+"editable": false,
+"bounds": "725,262,844,381"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image",
+"editable": false,
+"bounds": "725,285,844,381"
+},
+{
+"text": "",
+"desc": "Oily skin",
+"id": "com.grofers.customerapp:id/title",
+"editable": false,
+"bounds": "727,391,842,428"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "873,258,1030,480"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "873,258,1030,480"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/container",
+"editable": false,
+"bounds": "877,258,1026,443"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_container",
+"editable": false,
+"bounds": "892,262,1011,381"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image",
+"editable": false,
+"bounds": "892,285,1011,381"
+},
+{
+"text": "",
+"desc": "Tinted",
+"id": "com.grofers.customerapp:id/title",
+"editable": false,
+"bounds": "908,391,996,428"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "1040,258,1080,480"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "1040,258,1080,480"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/container",
+"editable": false,
+"bounds": "1040,258,1080,443"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_container",
+"editable": false,
+"bounds": "1061,262,1080,381"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image",
+"editable": false,
+"bounds": "1061,285,1080,381"
+},
+{
+"text": "",
+"desc": "Vitamin c",
+"id": "com.grofers.customerapp:id/title",
+"editable": false,
+"bounds": "1057,391,1080,428"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "0,480,1080,642"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/root",
+"editable": false,
+"bounds": "0,501,1059,611"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/horizontal_recycler_view",
+"editable": false,
+"bounds": "0,501,1059,611"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "0,501,268,611"
+},
+{
+"text": "",
+"desc": "Filters",
+"id": "com.grofers.customerapp:id/chip_container",
+"editable": false,
+"bounds": "31,506,263,601"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/prefix_icon",
+"editable": false,
+"bounds": "57,536,94,576"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/text",
+"editable": false,
+"bounds": "104,533,195,573"
+},
+{
+"text": "Filters",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "104,533,195,573"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/suffix_icon",
+"editable": false,
+"bounds": "205,536,242,576"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "268,501,445,611"
+},
+{
+"text": "",
+"desc": "Sort",
+"id": "com.grofers.customerapp:id/chip_container",
+"editable": false,
+"bounds": "283,506,440,601"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/text",
+"editable": false,
+"bounds": "309,533,372,573"
+},
+{
+"text": "Sort",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "309,533,372,573"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/suffix_icon",
+"editable": false,
+"bounds": "382,536,419,576"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "445,501,633,611"
+},
+{
+"text": "",
+"desc": "Price",
+"id": "com.grofers.customerapp:id/chip_container",
+"editable": false,
+"bounds": "460,506,628,601"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/text",
+"editable": false,
+"bounds": "486,533,560,573"
+},
+{
+"text": "Price",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "486,533,560,573"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/suffix_icon",
+"editable": false,
+"bounds": "570,536,607,576"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "633,501,837,611"
+},
+{
+"text": "",
+"desc": "Brand",
+"id": "com.grofers.customerapp:id/chip_container",
+"editable": false,
+"bounds": "648,506,832,601"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/text",
+"editable": false,
+"bounds": "674,533,764,573"
+},
+{
+"text": "Brand",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "674,533,764,573"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/suffix_icon",
+"editable": false,
+"bounds": "774,536,811,576"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "837,501,1059,611"
+},
+{
+"text": "",
+"desc": "Skin Type",
+"id": "com.grofers.customerapp:id/chip_container",
+"editable": false,
+"bounds": "852,506,1059,601"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/text",
+"editable": false,
+"bounds": "878,533,1025,573"
+},
+{
+"text": "Skin Type",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "878,533,1025,573"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/suffix_icon",
+"editable": false,
+"bounds": "1035,536,1059,576"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/sticky_footer",
+"editable": false,
+"bounds": "0,2043,1080,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "0,2043,1080,2358"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/strip_container",
+"editable": false,
+"bounds": "0,2043,1080,2358"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/cw_recycler_view",
+"editable": false,
+"bounds": "0,258,1080,2400"
+},
+{
+"text": "",
+"desc": "Minimalist Sunscreen with Niacinamide is available for ₹380, 50 g",
+"id": "",
+"editable": false,
+"bounds": "31,258,350,1212"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "31,258,350,1130"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/border_overlay_view",
+"editable": false,
+"bounds": "31,258,350,614"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/media_container",
+"editable": false,
+"bounds": "31,258,350,614"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_view_primary",
+"editable": false,
+"bounds": "33,258,348,614"
+},
+{
+"text": "",
+"desc": "image 1 of 10",
+"id": "com.grofers.customerapp:id/indicator",
+"editable": false,
+"bounds": "47,573,152,597"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/uom_bg_view",
+"editable": false,
+"bounds": "31,613,350,697"
+},
+{
+"text": "",
+"desc": "50 g",
+"id": "com.grofers.customerapp:id/tv_uom_title",
+"editable": false,
+"bounds": "52,636,206,673"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/stepper",
+"editable": false,
+"bounds": "209,600,350,705"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/stepper_container",
+"editable": false,
+"bounds": "209,600,350,705"
+},
+{
+"text": "",
+"desc": "ADD",
+"id": "com.grofers.customerapp:id/tv_title",
+"editable": false,
+"bounds": "209,613,350,653"
+},
+{
+"text": "",
+"desc": "2 options",
+"id": "com.grofers.customerapp:id/tv_subtext_inside",
+"editable": false,
+"bounds": "212,666,350,702"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/price_mrp_flow",
+"editable": false,
+"bounds": "31,708,350,772"
+},
+{
+"text": "",
+"desc": "₹380",
+"id": "com.grofers.customerapp:id/price",
+"editable": false,
+"bounds": "31,708,155,772"
+},
+{
+"text": "",
+"desc": "₹399",
+"id": "com.grofers.customerapp:id/mrp",
+"editable": false,
+"bounds": "166,721,229,758"
+},
+{
+"text": "",
+"desc": "Minimalist Sunscreen with Niacinamide",
+"id": "com.grofers.customerapp:id/tv_name",
+"editable": false,
+"bounds": "31,772,350,907"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/highlight_badges_container",
+"editable": false,
+"bounds": "31,923,350,1026"
+},
+{
+"text": "",
+"desc": "Creamy Matte",
+"id": "",
+"editable": false,
+"bounds": "31,923,244,969"
+},
+{
+"text": "",
+"desc": "SPF 50 PA++++",
+"id": "",
+"editable": false,
+"bounds": "31,980,265,1026"
+},
+{
+"text": "",
+"desc": "15,063",
+"id": "com.grofers.customerapp:id/rating_start_view",
+"editable": false,
+"bounds": "31,1039,259,1069"
+},
+{
+"text": "",
+"desc": "21 mins",
+"id": "com.grofers.customerapp:id/include_badge",
+"editable": false,
+"bounds": "31,1074,142,1114"
+},
+{
+"text": "",
+"desc": "Hyphen All I Need Sunscreen is available for ₹427, 50 ml",
+"id": "",
+"editable": false,
+"bounds": "380,258,700,1212"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "380,258,700,1029"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/border_overlay_view",
+"editable": false,
+"bounds": "380,258,700,615"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/media_container",
+"editable": false,
+"bounds": "380,258,700,615"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_view_primary",
+"editable": false,
+"bounds": "382,258,698,615"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/overlay_view",
+"editable": false,
+"bounds": "380,258,700,601"
+},
+{
+"text": "",
+"desc": "Ad",
+"id": "",
+"editable": false,
+"bounds": "633,258,695,301"
+},
+{
+"text": "",
+"desc": "image 1 of 12",
+"id": "com.grofers.customerapp:id/indicator",
+"editable": false,
+"bounds": "396,574,501,598"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/uom_bg_view",
+"editable": false,
+"bounds": "380,614,700,698"
+},
+{
+"text": "",
+"desc": "50 ml",
+"id": "com.grofers.customerapp:id/tv_uom_title",
+"editable": false,
+"bounds": "401,637,556,674"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/stepper",
+"editable": false,
+"bounds": "558,601,700,706"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/stepper_container",
+"editable": false,
+"bounds": "558,601,700,706"
+},
+{
+"text": "",
+"desc": "ADD",
+"id": "com.grofers.customerapp:id/tv_title",
+"editable": false,
+"bounds": "558,614,700,654"
+},
+{
+"text": "",
+"desc": "2 options",
+"id": "com.grofers.customerapp:id/tv_subtext_inside",
+"editable": false,
+"bounds": "561,667,700,703"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/price_mrp_flow",
+"editable": false,
+"bounds": "380,709,700,773"
+},
+{
+"text": "",
+"desc": "₹427",
+"id": "com.grofers.customerapp:id/price",
+"editable": false,
+"bounds": "380,709,500,773"
+},
+{
+"text": "",
+"desc": "₹449",
+"id": "com.grofers.customerapp:id/mrp",
+"editable": false,
+"bounds": "511,722,575,759"
+},
+{
+"text": "",
+"desc": "Hyphen All I Need Sunscreen",
+"id": "com.grofers.customerapp:id/tv_name",
+"editable": false,
+"bounds": "380,773,700,863"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/highlight_badges_container",
+"editable": false,
+"bounds": "380,879,700,925"
+},
+{
+"text": "",
+"desc": "SPF 50 PA++++",
+"id": "",
+"editable": false,
+"bounds": "380,879,614,925"
+},
+{
+"text": "",
+"desc": "5,923",
+"id": "com.grofers.customerapp:id/rating_start_view",
+"editable": false,
+"bounds": "380,938,598,968"
+},
+{
+"text": "",
+"desc": "21 mins",
+"id": "com.grofers.customerapp:id/include_badge",
+"editable": false,
+"bounds": "380,973,491,1013"
+},
+{
+"text": "",
+"desc": "The Derma Co 1% Hyaluronic Sunscreen Gel Aqua is available for ₹429, 50 g",
+"id": "",
+"editable": false,
+"bounds": "730,258,1049,1212"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "730,258,1049,1212"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/border_overlay_view",
+"editable": false,
+"bounds": "730,258,1049,614"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/media_container",
+"editable": false,
+"bounds": "730,258,1049,614"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_view_primary",
+"editable": false,
+"bounds": "732,258,1047,614"
+},
+{
+"text": "",
+"desc": "image 1 of 13",
+"id": "com.grofers.customerapp:id/indicator",
+"editable": false,
+"bounds": "746,573,851,597"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/uom_bg_view",
+"editable": false,
+"bounds": "730,613,1049,697"
+},
+{
+"text": "",
+"desc": "50 g",
+"id": "com.grofers.customerapp:id/tv_uom_title",
+"editable": false,
+"bounds": "751,636,905,673"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/stepper",
+"editable": false,
+"bounds": "908,600,1049,705"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/stepper_container",
+"editable": false,
+"bounds": "908,600,1049,705"
+},
+{
+"text": "",
+"desc": "ADD",
+"id": "com.grofers.customerapp:id/tv_title",
+"editable": false,
+"bounds": "908,613,1049,653"
+},
+{
+"text": "",
+"desc": "2 options",
+"id": "com.grofers.customerapp:id/tv_subtext_inside",
+"editable": false,
+"bounds": "911,666,1049,702"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/price_mrp_flow",
+"editable": false,
+"bounds": "730,708,1049,772"
+},
+{
+"text": "",
+"desc": "₹429",
+"id": "com.grofers.customerapp:id/price",
+"editable": false,
+"bounds": "730,708,852,772"
+},
+{
+"text": "",
+"desc": "₹499",
+"id": "com.grofers.customerapp:id/mrp",
+"editable": false,
+"bounds": "863,721,927,758"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/offer",
+"editable": false,
+"bounds": "730,772,962,809"
+},
+{
+"text": "",
+"desc": "14% OFF on MRP",
+"id": "",
+"editable": false,
+"bounds": "730,772,962,809"
+},
+{
+"text": "",
+"desc": "The Derma Co 1% Hyaluronic Sunscreen Gel Aqua",
+"id": "com.grofers.customerapp:id/tv_name",
+"editable": false,
+"bounds": "730,809,1049,989"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/highlight_badges_container",
+"editable": false,
+"bounds": "730,1005,1049,1108"
+},
+{
+"text": "",
+"desc": "Natural",
+"id": "",
+"editable": false,
+"bounds": "730,1005,850,1051"
+},
+{
+"text": "",
+"desc": "SPF 50 PA++++",
+"id": "",
+"editable": false,
+"bounds": "730,1062,964,1108"
+},
+{
+"text": "",
+"desc": "21,036",
+"id": "com.grofers.customerapp:id/rating_start_view",
+"editable": false,
+"bounds": "730,1121,958,1151"
+},
+{
+"text": "",
+"desc": "21 mins",
+"id": "com.grofers.customerapp:id/include_badge",
+"editable": false,
+"bounds": "730,1156,841,1196"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "0,1264,1080,1742"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/container",
+"editable": false,
+"bounds": "0,1264,1080,1742"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/bottom_clip_lottie_image_view",
+"editable": false,
+"bounds": "0,1264,1080,1742"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/recycler_view",
+"editable": false,
+"bounds": "0,1264,1080,1742"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "0,1264,1080,1395"
+},
+{
+"text": "",
+"desc": "Shop by brands",
+"id": "com.grofers.customerapp:id/tv_title",
+"editable": false,
+"bounds": "31,1306,374,1364"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "0,1395,1080,1742"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/root",
+"editable": false,
+"bounds": "0,1395,1080,1742"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/horizontal_recycler_view",
+"editable": false,
+"bounds": "0,1395,1080,1742"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "32,1395,252,1710"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_container",
+"editable": false,
+"bounds": "32,1395,252,1615"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image",
+"editable": false,
+"bounds": "32,1395,252,1615"
+},
+{
+"text": "",
+"desc": "Dot & Key",
+"id": "com.grofers.customerapp:id/title",
+"editable": false,
+"bounds": "32,1636,252,1710"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "284,1395,504,1710"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_container",
+"editable": false,
+"bounds": "284,1395,504,1615"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image",
+"editable": false,
+"bounds": "284,1395,504,1615"
+},
+{
+"text": "",
+"desc": "Dermatouch",
+"id": "com.grofers.customerapp:id/title",
+"editable": false,
+"bounds": "284,1636,504,1710"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "536,1395,756,1710"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_container",
+"editable": false,
+"bounds": "536,1395,756,1615"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image",
+"editable": false,
+"bounds": "536,1395,756,1615"
+},
+{
+"text": "",
+"desc": "Minimalist",
+"id": "com.grofers.customerapp:id/title",
+"editable": false,
+"bounds": "536,1636,756,1710"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "788,1395,1008,1710"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_container",
+"editable": false,
+"bounds": "788,1395,1008,1615"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image",
+"editable": false,
+"bounds": "788,1395,1008,1615"
+},
+{
+"text": "",
+"desc": "Foxtale",
+"id": "com.grofers.customerapp:id/title",
+"editable": false,
+"bounds": "788,1636,1008,1710"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "1040,1395,1080,1710"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_container",
+"editable": false,
+"bounds": "1040,1395,1080,1615"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image",
+"editable": false,
+"bounds": "1040,1395,1080,1615"
+},
+{
+"text": "",
+"desc": "Deconstruct",
+"id": "com.grofers.customerapp:id/title",
+"editable": false,
+"bounds": "1040,1636,1080,1710"
+},
+{
+"text": "",
+"desc": "Minimalist Light Fluid Face Sunscreen is available for ₹332, 30 ml",
+"id": "",
+"editable": false,
+"bounds": "31,1794,350,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "31,1794,350,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/border_overlay_view",
+"editable": false,
+"bounds": "31,1794,350,2157"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/media_container",
+"editable": false,
+"bounds": "31,1794,350,2157"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_view_primary",
+"editable": false,
+"bounds": "33,1796,348,2157"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/overlay_view",
+"editable": false,
+"bounds": "31,1794,350,2143"
+},
+{
+"text": "",
+"desc": "Ad",
+"id": "",
+"editable": false,
+"bounds": "283,1794,345,1844"
+},
+{
+"text": "",
+"desc": "image 1 of 11",
+"id": "com.grofers.customerapp:id/indicator",
+"editable": false,
+"bounds": "47,2116,152,2140"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/uom_bg_view",
+"editable": false,
+"bounds": "31,2156,350,2240"
+},
+{
+"text": "",
+"desc": "30 ml",
+"id": "com.grofers.customerapp:id/tv_uom_title",
+"editable": false,
+"bounds": "52,2179,206,2216"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/stepper",
+"editable": false,
+"bounds": "209,2143,350,2248"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/stepper_container",
+"editable": false,
+"bounds": "209,2143,350,2248"
+},
+{
+"text": "",
+"desc": "ADD",
+"id": "com.grofers.customerapp:id/tv_title",
+"editable": false,
+"bounds": "209,2176,350,2216"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/price_mrp_flow",
+"editable": false,
+"bounds": "31,2251,350,2315"
+},
+{
+"text": "",
+"desc": "₹332",
+"id": "com.grofers.customerapp:id/price",
+"editable": false,
+"bounds": "31,2251,149,2315"
+},
+{
+"text": "",
+"desc": "₹349",
+"id": "com.grofers.customerapp:id/mrp",
+"editable": false,
+"bounds": "160,2264,223,2301"
+},
+{
+"text": "",
+"desc": "Minimalist Light Fluid Face Sunscreen",
+"id": "com.grofers.customerapp:id/tv_name",
+"editable": false,
+"bounds": "31,2315,350,2400"
+},
+{
+"text": "",
+"desc": "Dot & Key Watermelon Cooling Sunscreen is available for ₹264, 30 g",
+"id": "",
+"editable": false,
+"bounds": "380,1794,700,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "380,1794,700,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/border_overlay_view",
+"editable": false,
+"bounds": "380,1794,700,2158"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/media_container",
+"editable": false,
+"bounds": "380,1794,700,2158"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_view_primary",
+"editable": false,
+"bounds": "382,1796,698,2158"
+},
+{
+"text": "",
+"desc": "image 1 of 14",
+"id": "com.grofers.customerapp:id/indicator",
+"editable": false,
+"bounds": "396,2117,501,2141"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/uom_bg_view",
+"editable": false,
+"bounds": "380,2157,700,2241"
+},
+{
+"text": "",
+"desc": "30 g",
+"id": "com.grofers.customerapp:id/tv_uom_title",
+"editable": false,
+"bounds": "401,2180,556,2217"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/stepper",
+"editable": false,
+"bounds": "558,2144,700,2249"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/stepper_container",
+"editable": false,
+"bounds": "558,2144,700,2249"
+},
+{
+"text": "",
+"desc": "ADD",
+"id": "com.grofers.customerapp:id/tv_title",
+"editable": false,
+"bounds": "558,2157,700,2197"
+},
+{
+"text": "",
+"desc": "3 options",
+"id": "com.grofers.customerapp:id/tv_subtext_inside",
+"editable": false,
+"bounds": "561,2210,700,2246"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/price_mrp_flow",
+"editable": false,
+"bounds": "380,2252,700,2316"
+},
+{
+"text": "",
+"desc": "₹264",
+"id": "com.grofers.customerapp:id/price",
+"editable": false,
+"bounds": "380,2252,502,2316"
+},
+{
+"text": "",
+"desc": "₹299",
+"id": "com.grofers.customerapp:id/mrp",
+"editable": false,
+"bounds": "513,2265,576,2302"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/offer",
+"editable": false,
+"bounds": "380,2316,606,2353"
+},
+{
+"text": "",
+"desc": "11% OFF on MRP",
+"id": "",
+"editable": false,
+"bounds": "380,2316,606,2353"
+},
+{
+"text": "",
+"desc": "Dot & Key Watermelon Cooling Sunscreen",
+"id": "com.grofers.customerapp:id/tv_name",
+"editable": false,
+"bounds": "380,2353,700,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "730,1794,1049,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_container",
+"editable": false,
+"bounds": "730,1794,1049,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image",
+"editable": false,
+"bounds": "730,1794,1049,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/container",
+"editable": false,
+"bounds": "0,258,1080,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/swipe_refresh_layout",
+"editable": false,
+"bounds": "0,258,1080,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/rv_container",
+"editable": false,
+"bounds": "0,258,1080,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/sticky_overlay",
+"editable": false,
+"bounds": "0,258,1080,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/sticky_footer",
+"editable": false,
+"bounds": "0,2043,1080,2400"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "0,2043,1080,2358"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/strip_container",
+"editable": false,
+"bounds": "0,2043,1080,2358"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/cw_recycler_view",
+"editable": false,
+"bounds": "0,258,1080,1344"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "0,258,1080,623"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/recycler_view",
+"editable": false,
+"bounds": "0,258,1080,623"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "0,258,1080,357"
+},
+{
+"text": "",
+"desc": "Recent searches",
+"id": "com.grofers.customerapp:id/tv_title",
+"editable": false,
+"bounds": "31,268,385,326"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/tv_right_cta",
+"editable": false,
+"bounds": "967,275,1049,320"
+},
+{
+"text": "",
+"desc": "clear",
+"id": "",
+"editable": false,
+"bounds": "967,275,1049,320"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "0,357,1080,623"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/container",
+"editable": false,
+"bounds": "0,357,1080,623"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/chip_group",
+"editable": false,
+"bounds": "31,357,1049,623"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "31,357,338,464"
+},
+{
+"text": "",
+"desc": "sunscreen",
+"id": "com.grofers.customerapp:id/chip_container",
+"editable": false,
+"bounds": "36,362,333,459"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/prefix_image",
+"editable": false,
+"bounds": "44,370,125,451"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/text",
+"editable": false,
+"bounds": "149,390,322,430"
+},
+{
+"text": "sunscreen",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "149,390,301,430"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "359,357,603,464"
+},
+{
+"text": "",
+"desc": "lakme",
+"id": "com.grofers.customerapp:id/chip_container",
+"editable": false,
+"bounds": "364,362,598,459"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/prefix_image",
+"editable": false,
+"bounds": "372,370,453,451"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/text",
+"editable": false,
+"bounds": "477,390,587,430"
+},
+{
+"text": "lakme",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "477,390,566,430"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "31,485,943,592"
+},
+{
+"text": "",
+"desc": "lakme 9 to 5 sun expert dry matte nude sunscreen",
+"id": "com.grofers.customerapp:id/chip_container",
+"editable": false,
+"bounds": "36,490,938,587"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/prefix_image",
+"editable": false,
+"bounds": "44,498,125,579"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/text",
+"editable": false,
+"bounds": "149,518,927,558"
+},
+{
+"text": "lakme 9 to 5 sun expert dry matte nude sunscreen",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "149,518,906,558"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "0,623,1080,754"
+},
+{
+"text": "",
+"desc": "Trending in your city",
+"id": "com.grofers.customerapp:id/tv_title",
+"editable": false,
+"bounds": "31,665,485,723"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "0,754,1080,987"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/root",
+"editable": false,
+"bounds": "0,754,1080,987"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/horizontal_recycler_view",
+"editable": false,
+"bounds": "0,754,1080,987"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "32,754,122,955"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_container",
+"editable": false,
+"bounds": "32,754,122,844"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image",
+"editable": false,
+"bounds": "32,754,122,844"
+},
+{
+"text": "",
+"desc": "Winter Cap",
+"id": "com.grofers.customerapp:id/title",
+"editable": false,
+"bounds": "32,865,122,955"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "154,754,244,955"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_container",
+"editable": false,
+"bounds": "154,754,244,844"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image",
+"editable": false,
+"bounds": "154,754,244,844"
+},
+{
+"text": "",
+"desc": "Christmas Tree",
+"id": "com.grofers.customerapp:id/title",
+"editable": false,
+"bounds": "154,865,244,955"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "276,754,366,955"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_container",
+"editable": false,
+"bounds": "276,754,366,844"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image",
+"editable": false,
+"bounds": "276,754,366,844"
+},
+{
+"text": "",
+"desc": "Harry Potter",
+"id": "com.grofers.customerapp:id/title",
+"editable": false,
+"bounds": "276,865,366,955"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "398,754,488,955"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_container",
+"editable": false,
+"bounds": "398,754,488,844"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image",
+"editable": false,
+"bounds": "398,754,488,844"
+},
+{
+"text": "",
+"desc": "Ball Pen",
+"id": "com.grofers.customerapp:id/title",
+"editable": false,
+"bounds": "398,865,488,955"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "520,754,610,955"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_container",
+"editable": false,
+"bounds": "520,754,610,844"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image",
+"editable": false,
+"bounds": "520,754,610,844"
+},
+{
+"text": "",
+"desc": "Gajak",
+"id": "com.grofers.customerapp:id/title",
+"editable": false,
+"bounds": "520,865,610,955"
+},
+{
+"text": "",
+"desc": "",
+"id": "",
+"editable": false,
+"bounds": "642,754,732,955"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image_container",
+"editable": false,
+"bounds": "642,754,732,844"
+},
+{
+"text": "",
+"desc": "",
+"id": "com.grofers.customerapp:id/image",
+"editable": false,
+"bounds": "642,754,732,844"
+},
+{
+"text": "",
+"desc": "Frother",
+"id": "com.grofers.customerapp:id/title",
+"editable": false,
+"bounds": "642,865,732,955"
+}
+]
+}

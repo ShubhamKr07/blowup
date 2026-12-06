@@ -46,7 +46,10 @@ fun count(s: String?): Int? {
 private val CARD = Regex("^(.+?) is (?:available for ₹\\s?([\\d,.]+)|out of stock), (.+)$")
 
 /** Blinkit result cards in reading order (top, then left). Stacked copies of a card (same bounds) count once. */
-fun parseCards(nodes: List<N>): List<Card> = nodes
+fun parseCards(nodes: List<N>): List<Card> = parseCardNodes(nodes).map { it.second }
+
+/** As [parseCards], keeping each card's root node (its on-screen bounds) for the category sweep's row reading. */
+fun parseCardNodes(nodes: List<N>): List<Pair<N, Card>> = nodes
     .mapNotNull { root -> CARD.find(root.desc)?.let { root to it } }
     .distinctBy { (n, _) -> listOf(n.l, n.t, n.r, n.b) }
     .sortedWith(compareBy({ it.first.t }, { it.first.l }))
@@ -57,6 +60,7 @@ fun parseCards(nodes: List<N>): List<Card> = nodes
         Card(name = id("tv_name") ?: m.groupValues[1], size = id("tv_uom_title") ?: m.groupValues[3],
             price = price, mrp = money(id("mrp")) ?: price, inStock = m.groupValues[2].isNotEmpty(),
             ad = inner.any { it.text == "Ad" || it.desc == "Ad" }, ratingCount = count(id("rating_start_view")))
+            .let { root to it }
     }
 
 /** A Blinkit product page (opened from a saved link); null when the screen is not one. */

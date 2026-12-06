@@ -133,6 +133,16 @@ class Reader(
         return waitFor(2_500) { changedBeyondChurn(before, inBox()) }
     }
 
+    /** A slow, short swipe up the results (sweep reading): about 470 px with no fling, so rows overlap between screens. */
+    fun nudge() {
+        guard()
+        val l = BlinkitLabels
+        val path = Path().apply { moveTo(l.NUDGE_X, l.NUDGE_FROM_Y); lineTo(l.NUDGE_X, l.NUDGE_TO_Y) }
+        svc.dispatchGesture(GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 1_500)).build(), null, null)
+        Thread.sleep(2_500) // the gesture takes 1.5 s; the list then settles
+    }
+
     fun back() {
         guard()
         svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
