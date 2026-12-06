@@ -30,10 +30,18 @@ var LIB_TABS = {
       "Run date (auto)", "Status (auto)", "Check (auto)"],
     width: 7, ranges: [["A", "G"]], firstRow: 2, keyIdx: 0, runIdx: 0,
     formulaCells: ["H1", "I1", "J1"]
+  },
+  // Category sweep (docs/superpowers/specs/2026-12-07-category-sweep-design.md section 5): one row per slot.
+  "Sweep Log": {
+    headers: ["Timestamp", "Source", "Keyword", "Region", "City", "PIN code", "Platform", "Category", "Area", "Slot",
+      "Product", "Size", "Selling price (Rs)", "MRP (Rs)", "Sponsored? (Y/N)", "In stock? (Y/N)", "Brand",
+      "Matched alias", "Read", "Notes", "Screenshot", "Run ID", "Check key"],
+    width: 23, ranges: [["A", "W"]], firstRow: 2, keyIdx: 22, runIdx: 21, itemIdx: 9,
+    formulaCells: []
   }
 };
 
-var LIB_LOG_TABS = ["Availability Log", "Competitor Availability Log", "Search Log"];
+var LIB_LOG_TABS = ["Availability Log", "Competitor Availability Log", "Search Log", "Sweep Log"];
 
 var LIB_READ_TABS = {
   "Prospects": {
@@ -58,6 +66,11 @@ var LIB_READ_TABS = {
     headerRow: 3, lastCol: "K",
     headers: ["Region", "City", "Tier", "PIN code", "Area", "Availability checks? (Y/N)", "Search checks? (Y/N)",
       "Blinkit serves? (Y/N)", "Zepto serves? (Y/N)", "Instamart serves? (Y/N)", "Last verified"]
+  },
+  // Sweep brand aliases and the category's candidate roster (sweep spec 6). Read only.
+  "Brands": {
+    headerRow: 1, lastCol: "C",
+    headers: ["Alias", "Brand", "Category"]
   }
 };
 
@@ -100,8 +113,8 @@ var LIB_TIERS = ["", "High", "Medium", "Low"];
 var LIB_TS_RE = /^\d{4}-\d{2}-\d{2} ([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
 var LIB_BANNED = /[;*?~]/;
 
-function buildContext(prospectRows, regionRows, keywordRows) {
-  var ctx = { prospects: {}, regions: {}, keywords: [] };
+function buildContext(prospectRows, regionRows, keywordRows, topN) {
+  var ctx = { prospects: {}, regions: {}, keywords: [], pins: {}, topN: topN };
   prospectRows.forEach(function (r) {
     if (!r[0]) return;
     ctx.prospects[r[0]] = {
@@ -115,6 +128,7 @@ function buildContext(prospectRows, regionRows, keywordRows) {
   regionRows.forEach(function (r) {
     if (!r[0] || !r[3]) return;
     (ctx.regions[r[0]] = ctx.regions[r[0]] || {})[String(r[3])] = r[1];
+    ctx.pins[r[0] + "|" + String(r[3])] = { area: r[4], search: r[6] === "Y" }; // by region and PIN
   });
   keywordRows.forEach(function (r) {
     if (!r[1]) return;
@@ -152,6 +166,7 @@ function validateRow(tab, row, ctx) {
   });
   if (!isRunId(row[t.runIdx])) why.push("Run ID must be YYYY-MM-DD HH:MM and a real date");
   if (tab === "Runs") return why.concat(validateRun(row, ctx));
+  if (tab === "Sweep Log") return why.concat(validateSweep(row, ctx));
 
   if (!LIB_TS_RE.test(String(row[0]))) why.push("Timestamp must be YYYY-MM-DD HH:MM[:SS]");
   if (row[1] !== "App") why.push("Source must be App");
@@ -207,15 +222,72 @@ function validateSearch(row, ctx, p, why) {
   if (LIB_TIERS.indexOf(row[16]) < 0) why.push("Search volume tier must be High, Medium, Low or blank");
 }
 
+/** Active generic keywords for every prospect of a category, matching [kw] (case ignored): what a sweep may search. */
+function sweepKeywords(ctx, kw) {
+  return ctx.keywords.filter(function (k) {
+    return k.active === "Y" && k.type === "Generic" && k.prospect === "" &&
+      String(k.keyword).toLowerCase() === String(kw).toLowerCase();
+  });
+}
+
+function validateSweep(row, ctx) {
+  var why = [];
+  if (!LIB_TS_RE.test(String(row[0]))) why.push("Timestamp must be YYYY-MM-DD HH:MM[:SS]");
+  if (row[1] !== "App") why.push("Source must be App");
+  var kws = sweepKeywords(ctx, row[2]);
+  if (!kws.length) why.push(row[2] + " is not an active generic keyword for all prospects of a category");
+  else if (!kws.some(function (k) { return k.category === row[7]; })) why.push(row[2] + " is not a keyword of " + row[7]);
+  var region = ctx.regions[row[3]], pin = ctx.pins[row[3] + "|" + String(row[5])];
+  if (!region) why.push("unknown region " + row[3]);
+  else if (typeof row[5] !== "string" || !/^\d{6}$/.test(row[5])) why.push("PIN code must be 6 digits as text");
+  else if (!(row[5] in region)) why.push("PIN " + row[5] + " is not in " + row[3]);
+  else {
+    if (region[row[5]] !== row[4]) why.push("City " + row[4] + " does not match PIN " + row[5]);
+    if (!pin.search) why.push("PIN " + row[5] + " has Search checks = N");
+    if (pin.area !== row[8]) why.push("Area must be " + pin.area + " for PIN " + row[5]);
+  }
+  if (LIB_PLATFORMS.indexOf(row[6]) < 0) why.push("Platform must be Blinkit or Zepto");
+  if (!isInt(row[9], 1) || !(row[9] <= ctx.topN)) why.push("Slot must be a whole number from 1 to " + ctx.topN + " (TOPN)");
+  if (typeof row[10] !== "string" || row[10].trim() === "") why.push("Product must not be empty");
+  if (typeof row[11] !== "string") why.push("Size must be text");
+  if (!yn(row[14], false)) why.push("Sponsored must be Y or N");
+  if (!yn(row[15], false)) why.push("In stock must be Y or N");
+  if (blank(row[12])) {
+    if (row[15] !== "N") why.push("Selling price may be blank only when In stock = N");
+    if (!blank(row[13])) why.push("MRP must be blank when Selling price is blank");
+  } else {
+    if (!isNum(row[12], 0) || row[12] === 0) why.push("Selling price must be a number above 0");
+    if (!isNum(row[13], 0) || row[13] === 0) why.push("MRP must be a number above 0");
+    else if (isNum(row[12], 0) && row[13] < row[12]) why.push("MRP below Selling price");
+  }
+  if (typeof row[16] !== "string" || row[16].trim() === "") why.push("Brand must not be empty");
+  if (row[18] !== "Complete" && row[18] !== "Partial") why.push("Read must be Complete or Partial");
+  var key = [row[21], row[6], row[5], row[9]].join("|");
+  if (row[22] !== key) why.push("Check key must be " + key);
+  return why;
+}
+
 function validateRun(row, ctx) {
   var why = [];
-  var names = String(row[1]).split("; ");
+  var subject = String(row[1]);
+  if (subject.indexOf("Sweep: ") === 0) { // a category sweep's run (sweep spec 5): typed subject, no prospects
+    if (ctx.prospects[subject]) why.push("a prospect is named like a sweep: " + subject);
+    if (!sweepKeywords(ctx, subject.slice(7)).length) why.push(subject + " does not name an active generic keyword");
+    return why.concat(validateRunCounts(row, ctx));
+  }
+  var names = subject.split("; ");
   names.forEach(function (n) {
+    if (/^Sweep:/i.test(n)) { why.push("prospect name " + n + " must not start with Sweep:"); return; }
     var p = ctx.prospects[n];
     if (!p) { why.push("unknown prospect " + n); return; }
     if (LIB_BANNED.test(n)) why.push("prospect name " + n + " has a banned character (; * ? ~)");
     if (p.regions.indexOf(row[2]) < 0) why.push(n + " is not audited in " + row[2]);
   });
+  return why.concat(validateRunCounts(row, ctx));
+}
+
+function validateRunCounts(row, ctx) {
+  var why = [];
   if (!ctx.regions[row[2]]) why.push("unknown region " + row[2]);
   if (!isInt(row[3], 1)) why.push("Planned checks must be a whole number >= 1");
   if (!isInt(row[4], 0)) why.push("Done must be a whole number >= 0");
@@ -230,7 +302,7 @@ function validateRun(row, ctx) {
   return why;
 }
 
-var LIB_SHEET_RUN_COL = { "Availability Log": 16, "Competitor Availability Log": 17, "Search Log": 21 };
+var LIB_SHEET_RUN_COL = { "Availability Log": 16, "Competitor Availability Log": 17, "Search Log": 21, "Sweep Log": 21 };
 
 function fail(error, details) { return { ok: false, error: error, details: details }; }
 

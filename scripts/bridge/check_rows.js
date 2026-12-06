@@ -1,5 +1,6 @@
-// Runs rows written by the Android unit tests (RowsTest) through the bridge's own validation.
+// Runs rows written by the Android unit tests (RowsTest, SweepTest) through the bridge's own validation.
 // Usage: node scripts/bridge/check_rows.js android/app/build/rows-sample.json
+//        node scripts/bridge/check_rows.js android/app/build/sweep-rows-sample.json
 const L = require("../../bridge/Lib.js");
 const fs = require("fs");
 
@@ -12,7 +13,7 @@ prospect[28] = "Test Rival Sunscreen 50g (fictional)";
 const ctx = L.buildContext([prospect],
   [["Delhi NCR", "Delhi", "Tier 1", "110017", "Malviya Nagar / Saket", "Y", "Y", "", "", "", ""],
    ["Bengaluru", "Bengaluru", "Tier 1", "560034", "Koramangala", "Y", "Y", "", "", "", ""]],
-  [["Beauty & personal care", "sunscreen", "Generic", "", "Y", "Medium"]]);
+  [["Beauty & personal care", "sunscreen", "Generic", "", "Y", "Medium"]], 10);
 
 const rows = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 let bad = 0;

@@ -72,15 +72,16 @@ function schemaProblems(ss, tabs) {
   return null;
 }
 
-var ALL_TABS = ["Availability Log", "Competitor Availability Log", "Search Log", "Runs", "Prospects", "Keywords", "Regions & PINs"];
+var ALL_TABS = ["Availability Log", "Competitor Availability Log", "Search Log", "Runs", "Sweep Log", "Prospects", "Keywords",
+  "Regions & PINs", "Brands"];
 
 function readContextRows(ss) {
-  var pr = sheetOf(ss, "Prospects"), rg = sheetOf(ss, "Regions & PINs"), kw = sheetOf(ss, "Keywords");
+  var pr = sheetOf(ss, "Prospects"), rg = sheetOf(ss, "Regions & PINs"), kw = sheetOf(ss, "Keywords"), br = sheetOf(ss, "Brands");
   function from(sh, first, lastCol) {
     var n = sh.getLastRow() - first + 1;
     return n > 0 ? sh.getRange(first, 1, n, colIndex(lastCol) + 1).getDisplayValues() : [];
   }
-  return { prospects: from(pr, 5, "AQ"), regions: from(rg, 4, "K"), keywords: from(kw, 4, "F") };
+  return { prospects: from(pr, 5, "AQ"), regions: from(rg, 4, "K"), keywords: from(kw, 4, "F"), brands: from(br, 2, "C") };
 }
 
 function today() { return Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyy-MM-dd"); }
@@ -115,6 +116,7 @@ function setupOp() {
     prospects: objects(LIB_READ_TABS["Prospects"].headers, c.prospects.filter(function (r) { return r[18] === "Ready for audit"; })),
     keywords: objects(LIB_READ_TABS["Keywords"].headers, c.keywords),
     regions: objects(LIB_READ_TABS["Regions & PINs"].headers, c.regions),
+    brands: objects(LIB_READ_TABS["Brands"].headers, c.brands),
     today: counts.todayCounts
   };
 }
@@ -129,7 +131,7 @@ function appendOp(tab, rows) {
     if (bad) return bad;
     var t = LIB_TABS[tab], sh = sheetOf(ss, tab);
     var c = readContextRows(ss);
-    var ctx = buildContext(c.prospects, c.regions, c.keywords);
+    var ctx = buildContext(c.prospects, c.regions, c.keywords, ss.getRangeByName("TOPN").getValue());
     var full = readAll(sh, colLetter(t.headers.length - 1));
     var sheetKeyCol = tab === "Search Log" ? colIndex("W") : t.keyIdx;
     var existingKeys = full.slice(1).map(function (r) { return r[sheetKeyCol]; }).filter(Boolean);

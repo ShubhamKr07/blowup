@@ -25,6 +25,11 @@ test("write tabs carry the headers recorded after milestone 2", () => {
   assert.equal(L.LIB_READ_TABS["Regions & PINs"].headers.length, 11);
   assert.equal(L.LIB_TABS["Search Log"].headers[21], "Run ID");
   assert.equal(L.LIB_TABS["Search Log"].width, 19);
+  assert.equal(L.LIB_TABS["Sweep Log"].headers.length, 23);
+  assert.equal(L.LIB_TABS["Sweep Log"].headers[6], "Platform"); // the daily limit counts by this column
+  assert.equal(L.LIB_TABS["Sweep Log"].headers[21], "Run ID");
+  assert.deepEqual(L.LIB_READ_TABS["Brands"].headers, ["Alias", "Brand", "Category"]);
+  assert.ok(L.LIB_LOG_TABS.indexOf("Sweep Log") >= 0);
 });
 
 test("isRunId: format and real date", () => {
@@ -58,7 +63,7 @@ function ctx() {
     [["Beauty & personal care", "sunscreen", "Generic", "", "Y", "Medium"],
      ["Beauty & personal care", "retired term", "Generic", "", "N", ""],
      ["Beauty & personal care", "fixture serum", "Own brand", FIX, "Y", "Low"],
-     ["Beauty & personal care", "old fixture term", "Own brand", FIX, "N", ""]]);
+     ["Beauty & personal care", "old fixture term", "Own brand", FIX, "N", ""]], 10);
 }
 const RID = "2026-12-05 09:00";
 function key(platform, pin, item) { return [RID, platform, pin, item, FIX].join("|"); }
@@ -263,4 +268,110 @@ test("planAppend: the same Run ID twice in one request with different values con
   assert.equal(r.error, "conflict"); assert.equal(r.details.runId, RID);
   r = plan({ tab: "Runs", rows: [runRow(), runRow()], runLogCounts: { [RID]: 5 } });
   assert.deepEqual(r.written, [RID]); assert.deepEqual(r.skipped, [RID]);
+});
+
+// ---- Category sweep (docs/superpowers/specs/2026-12-07-category-sweep-design.md section 5)
+
+function swRow(over) {
+  const r = ["2026-12-05 09:04", "App", "sunscreen", "Delhi NCR", "Delhi", "110017", "Blinkit", "Beauty & personal care",
+    "Malviya Nagar / Saket", 1, "Dot & Key Watermelon Cooling Sunscreen", "50 g", 299, 349, "Y", "Y", "Dot & Key",
+    "dot & key", "Complete", "", "110017.png", RID, [RID, "Blinkit", "110017", 1].join("|")];
+  return Object.assign(r, over || {});
+}
+function sweepRun(over) {
+  const r = [RID, "Sweep: sunscreen", "Delhi NCR", 2, 1, 1, "Complete"];
+  return Object.assign(r, over || {});
+}
+
+test("sweep: valid rows pass, including out of stock with blank prices and marker brands", () => {
+  assert.equal(reasons("Sweep Log", swRow()), "");
+  assert.equal(reasons("Sweep Log", swRow({ 12: "", 13: "", 15: "N", 16: "(unmapped)", 17: "", 18: "Partial",
+    19: "Read stopped: row alignment lost" })), "");
+  assert.equal(reasons("Sweep Log", swRow({ 9: 10, 22: [RID, "Blinkit", "110017", 10].join("|") })), "");
+  assert.equal(reasons("Runs", sweepRun()), "");
+});
+
+test("sweep: each Sweep Log rule rejects with its reason", () => {
+  const cases = [
+    [swRow({ 0: "05/12/2026" }), /Timestamp/],
+    [swRow({ 1: "Manual" }), /Source must be App/],
+    [swRow({ 2: "retired term" }), /not an active generic keyword/],
+    [swRow({ 2: "fixture serum" }), /not an active generic keyword/],
+    [swRow({ 7: "Health & supplements" }), /not a keyword of Health/],
+    [swRow({ 3: "Atlantis" }), /unknown region/],
+    [swRow({ 5: 110017 }), /6 digits as text/],
+    [swRow({ 5: "560034", 22: [RID, "Blinkit", "560034", 1].join("|") }), /PIN 560034 is not in Delhi NCR/],
+    [swRow({ 4: "Noida" }), /City/],
+    [swRow({ 8: "Saket" }), /Area must be/],
+    [swRow({ 6: "Instamart", 22: [RID, "Instamart", "110017", 1].join("|") }), /Platform/],
+    [swRow({ 9: 0, 22: [RID, "Blinkit", "110017", 0].join("|") }), /Slot must be a whole number from 1 to 10/],
+    [swRow({ 9: 11, 22: [RID, "Blinkit", "110017", 11].join("|") }), /Slot/],
+    [swRow({ 9: 1.5, 22: [RID, "Blinkit", "110017", 1.5].join("|") }), /Slot/],
+    [swRow({ 10: " " }), /Product/],
+    [swRow({ 14: "yes" }), /Sponsored/],
+    [swRow({ 15: "" }), /In stock/],
+    [swRow({ 12: "" }), /blank only when In stock = N/],
+    [swRow({ 12: "", 15: "N" }), /MRP must be blank/],
+    [swRow({ 12: 0 }), /Selling price must be a number above 0/],
+    [swRow({ 13: "Rs 349" }), /MRP must be a number/],
+    [swRow({ 13: 199 }), /MRP below Selling price/],
+    [swRow({ 16: "" }), /Brand/],
+    [swRow({ 18: "Done" }), /Read/],
+    [swRow({ 22: "wrong" }), /Check key/],
+    [swRow({ 21: "bad id" }), /Run ID/]
+  ];
+  for (const [row, re] of cases) assert.match(reasons("Sweep Log", row), re, String(re));
+});
+
+test("sweep: a PIN with Search checks = N is refused", () => {
+  const c = ctx();
+  c.pins["Delhi NCR|110017"].search = false;
+  assert.match(L.validateRow("Sweep Log", swRow(), c).join(" | "), /Search checks = N/);
+});
+
+test("sweep: PIN details are read for the row's region, not another region with the same PIN", () => {
+  const c = L.buildContext([],
+    [["Delhi NCR", "Delhi", "Tier 1", "110017", "Malviya Nagar / Saket", "Y", "Y", "", "", "", ""],
+     ["Mumbai", "Mumbai", "Tier 1", "110017", "Elsewhere", "Y", "N", "", "", "", ""]],
+    [["Beauty & personal care", "sunscreen", "Generic", "", "Y", "Medium"]], 10);
+  assert.equal(L.validateRow("Sweep Log", swRow(), c).join(" | "), "");
+});
+
+test("sweep: Slot follows TOPN", () => {
+  const c = ctx();
+  c.topN = 5;
+  assert.match(L.validateRow("Sweep Log", swRow({ 9: 6, 22: [RID, "Blinkit", "110017", 6].join("|") }), c).join(" | "), /1 to 5/);
+});
+
+test("sweep: Runs subject is typed, never taken for a prospect", () => {
+  assert.match(reasons("Runs", sweepRun({ 1: "Sweep: retired term" })), /does not name an active generic keyword/);
+  assert.match(reasons("Runs", sweepRun({ 2: "Atlantis" })), /unknown region/);
+  assert.match(reasons("Runs", sweepRun({ 6: "Partial" })), /Status must be Complete/);
+  const c = ctx();
+  c.prospects["Sweep:Co"] = Object.assign({}, c.prospects[FIX]);
+  assert.match(L.validateRow("Runs", sweepRun({ 1: "Sweep:Co" }), c).join(" | "), /must not start with Sweep:/);
+  c.prospects["Sweep: sunscreen"] = Object.assign({}, c.prospects[FIX]);
+  assert.match(L.validateRow("Runs", sweepRun(), c).join(" | "), /named like a sweep/);
+});
+
+test("sweep end to end: append, retry skips by key, daily limit counts sweep rows, Runs closes only with them", () => {
+  const rows = [swRow(), swRow({ 9: 2, 10: "Biluma UVA & UVB Sunscreen", 16: "(unmapped)", 17: "",
+    22: [RID, "Blinkit", "110017", 2].join("|") })];
+  let r = plan({ tab: "Sweep Log", rows, lastUsedRow: 1 });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.written, rows.map((x) => x[22]));
+  assert.equal(r.data[0].range, "'Sweep Log'!A2:W3");
+  r = plan({ tab: "Sweep Log", rows, existingKeys: rows.map((x) => x[22]), lastUsedRow: 3 });
+  assert.equal(r.ok, true); assert.deepEqual(r.skipped, rows.map((x) => x[22])); assert.deepEqual(r.data, []);
+  r = plan({ tab: "Sweep Log", rows, todayCounts: { Blinkit: 99 } });
+  assert.equal(r.error, "over_cap");
+
+  const sheet = [L.LIB_TABS["Sweep Log"].headers].concat(rows.map((x) => x.map(String)));
+  const counts = L.countLogs({ "Sweep Log": sheet }, "2026-12-05");
+  assert.deepEqual(counts.todayCounts, { Blinkit: 2 });
+  assert.deepEqual(counts.runLogCounts, { [RID]: 2 });
+  r = plan({ tab: "Runs", rows: [sweepRun()], runLogCounts: counts.runLogCounts });
+  assert.equal(r.ok, true);
+  r = plan({ tab: "Runs", rows: [sweepRun()], runLogCounts: {} });
+  assert.equal(r.error, "incomplete_run");
 });
