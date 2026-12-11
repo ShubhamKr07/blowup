@@ -71,8 +71,44 @@ var LIB_READ_TABS = {
   "Brands": {
     headerRow: 1, lastCol: "C",
     headers: ["Alias", "Brand", "Category"]
+  },
+  // Written by the bridge's sweep-to-Prospects refresh (sweep-to-prospects spec 4); hidden. Checked by the refresh only.
+  "Sweep Brands": {
+    headerRow: 1, lastCol: "H",
+    headers: ["Brand", "Region", "Track (auto)", "Regularity", "Keywords", "Coverage", "Strong PINs", "Updated"]
   }
 };
+
+var LIB_SWEEP_BRANDS_HEADERS = LIB_READ_TABS["Sweep Brands"].headers;
+// Prospects AR-AU (row 4). Not part of LIB_READ_TABS["Prospects"], so appends never depend on them.
+var LIB_PROSPECT_SWEEP_HEADERS = ["Track (auto)", "Track override", "Regularity", "Sweep keywords"];
+
+// Named settings on Start Here and their cells. WINDOW and DAILY_CAP need only be positive (today's rule).
+var LIB_SETTINGS = [["WINDOW", "B61"], ["DAILY_CAP", "B62"], ["TOPN", "B31"], ["UD_MAX_COVER", "B65"],
+  ["UD_MIN_PINS", "B66"], ["UD_TOP_SLOT", "B67"], ["REG_WINDOW", "B68"], ["REG_MIN_RUNS", "B69"], ["EST_MIN_RUNS", "B70"]];
+var LIB_BASE_SETTINGS = ["WINDOW", "DAILY_CAP", "TOPN"];
+var LIB_WHOLE_SETTINGS = ["TOPN", "UD_MIN_PINS", "UD_TOP_SLOT", "REG_WINDOW", "REG_MIN_RUNS", "EST_MIN_RUNS"];
+
+function settingsProblems(v, names) {
+  var out = [];
+  names.forEach(function (n) {
+    var x = v[n];
+    if (!(typeof x === "number" && x > 0)) out.push(n + " must be a positive number");
+    else if (LIB_WHOLE_SETTINGS.indexOf(n) >= 0 && !Number.isInteger(x)) out.push(n + " must be a whole number");
+  });
+  if (names.indexOf("UD_MAX_COVER") >= 0 && typeof v.UD_MAX_COVER === "number" && v.UD_MAX_COVER > 1) {
+    out.push("UD_MAX_COVER must be at most 100%");
+  }
+  if (names.indexOf("UD_TOP_SLOT") >= 0 && typeof v.UD_TOP_SLOT === "number" && typeof v.TOPN === "number" &&
+      v.UD_TOP_SLOT > v.TOPN) out.push("UD_TOP_SLOT must not exceed TOPN");
+  return out;
+}
+
+// A Runs row (as the app sends it) that closes a complete sweep: the bridge refreshes Prospects after it.
+function isCompleteSweepRun(r) {
+  var planned = Number(r[3]);
+  return String(r[1]).indexOf("Sweep: ") === 0 && planned > 0 && Number(r[4]) === planned && Number(r[5]) === 0;
+}
 
 function colLetter(i) {
   var s = "";
@@ -401,5 +437,8 @@ if (typeof module !== "undefined") {
     compareHeaders: compareHeaders, isRunId: isRunId, colLetter: colLetter, colIndex: colIndex,
     buildContext: buildContext, validateRow: validateRow,
     planAppend: planAppend, toRanges: toRanges, lastFilledRow: lastFilledRow, allEmpty: allEmpty,
-    countLogs: countLogs };
+    countLogs: countLogs,
+    LIB_SETTINGS: LIB_SETTINGS, LIB_BASE_SETTINGS: LIB_BASE_SETTINGS, settingsProblems: settingsProblems,
+    LIB_SWEEP_BRANDS_HEADERS: LIB_SWEEP_BRANDS_HEADERS, LIB_PROSPECT_SWEEP_HEADERS: LIB_PROSPECT_SWEEP_HEADERS,
+    isCompleteSweepRun: isCompleteSweepRun };
 }

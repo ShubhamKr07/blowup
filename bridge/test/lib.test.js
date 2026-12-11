@@ -375,3 +375,38 @@ test("sweep end to end: append, retry skips by key, daily limit counts sweep row
   r = plan({ tab: "Runs", rows: [sweepRun()], runLogCounts: {} });
   assert.equal(r.error, "incomplete_run");
 });
+
+test("sweep columns AR-AU and Sweep Brands are known to the refresh only", () => {
+  assert.equal(L.LIB_READ_TABS["Prospects"].headers.length, 43); // appends and setup still check A-AQ only
+  assert.deepEqual(L.LIB_PROSPECT_SWEEP_HEADERS, ["Track (auto)", "Track override", "Regularity", "Sweep keywords"]);
+  assert.deepEqual(L.LIB_READ_TABS["Sweep Brands"], { headerRow: 1, lastCol: "H",
+    headers: ["Brand", "Region", "Track (auto)", "Regularity", "Keywords", "Coverage", "Strong PINs", "Updated"] });
+});
+
+const GOOD_SETTINGS = { WINDOW: 30, DAILY_CAP: 100, TOPN: 10, UD_MAX_COVER: 0.5, UD_MIN_PINS: 2, UD_TOP_SLOT: 5,
+  REG_WINDOW: 60, REG_MIN_RUNS: 5, EST_MIN_RUNS: 2 };
+const ALL_NAMES = Object.keys(GOOD_SETTINGS);
+
+test("settingsProblems: defaults pass; each rule reports its setting; base check ignores sweep settings", () => {
+  assert.deepEqual(L.settingsProblems(GOOD_SETTINGS, ALL_NAMES), []);
+  assert.deepEqual(L.LIB_SETTINGS.map((s) => s[0]), ALL_NAMES);
+  assert.deepEqual(L.LIB_BASE_SETTINGS, ["WINDOW", "DAILY_CAP", "TOPN"]);
+  assert.deepEqual(L.LIB_SETTINGS.find((s) => s[0] === "UD_MAX_COVER"), ["UD_MAX_COVER", "B65"]);
+  assert.deepEqual(L.LIB_SETTINGS.find((s) => s[0] === "EST_MIN_RUNS"), ["EST_MIN_RUNS", "B70"]);
+  const bad = (o) => L.settingsProblems(Object.assign({}, GOOD_SETTINGS, o), ALL_NAMES);
+  assert.deepEqual(bad({ REG_WINDOW: "" }), ["REG_WINDOW must be a positive number"]);
+  assert.deepEqual(bad({ UD_MIN_PINS: 0 }), ["UD_MIN_PINS must be a positive number"]);
+  assert.deepEqual(bad({ UD_TOP_SLOT: 2.5 }), ["UD_TOP_SLOT must be a whole number"]);
+  assert.deepEqual(bad({ TOPN: 10.5 }), ["TOPN must be a whole number"]);
+  assert.deepEqual(bad({ UD_MAX_COVER: 1.2 }), ["UD_MAX_COVER must be at most 100%"]);
+  assert.deepEqual(bad({ UD_TOP_SLOT: 11 }), ["UD_TOP_SLOT must not exceed TOPN"]);
+  assert.deepEqual(bad({ WINDOW: 30.5 }), []); // WINDOW and DAILY_CAP keep today's rule: positive only
+  assert.deepEqual(L.settingsProblems({ WINDOW: 30, DAILY_CAP: 100, TOPN: 10 }, L.LIB_BASE_SETTINGS), []);
+});
+
+test("isCompleteSweepRun: only a sweep run with Done = Planned and no failures", () => {
+  assert.equal(L.isCompleteSweepRun(["2026-12-11 14:56", "Sweep: sunscreen", "Delhi NCR", 6, 6, 0, "Complete"]), true);
+  assert.equal(L.isCompleteSweepRun(["2026-12-11 14:56", "Sweep: sunscreen", "Delhi NCR", 6, 5, 1, "Complete"]), false);
+  assert.equal(L.isCompleteSweepRun(["2026-12-11 14:56", "Sweep: sunscreen", "Delhi NCR", 0, 0, 0, "Complete"]), false);
+  assert.equal(L.isCompleteSweepRun(["2026-12-11 14:56", "Test: Fixture Co (fictional)", "Delhi NCR", 6, 6, 0, "Complete"]), false);
+});
