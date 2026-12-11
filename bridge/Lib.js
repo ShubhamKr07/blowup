@@ -654,6 +654,65 @@ function prospectRanges(startRow, rows) {
   });
 }
 
+// ---- Revenue lookup (part 3, spec 2026-12-11-revenue-lookup-design.md) ----
+
+var LIB_REV = { latest: 3, last: 4, funding: 6, source: 7 }; // Prospects D, E, G, H
+
+// Indian financial year: April 2026 to March 2027 is FY27.
+function fyNow(d) { return d.getFullYear() % 100 + (d.getMonth() >= 3 ? 1 : 0); }
+
+function revenueRow(r, i) {
+  var b = String(r[0]).trim();
+  return i > 0 && b !== "" && b.indexOf("Test:") !== 0; // row 5 (i = 0) is the example
+}
+
+// Brands to look up: Latest revenue (D) and Revenue source (H) both blank.
+function revenueTodo(rows) {
+  return rows.filter(function (r, i) { return revenueRow(r, i) && r[LIB_REV.latest] === "" && r[LIB_REV.source] === ""; })
+    .map(function (r) { return String(r[0]).trim(); });
+}
+
+function revenueProblem(e, maxFy) {
+  if (typeof e.source !== "string" || !e.source.trim()) return "source must be text";
+  if (e.latest === null || e.latest === undefined) {
+    return e.source.indexOf("Not found") === 0 && e.last == null && !e.funding ? null
+      : "an entry without a figure carries only a 'Not found' source";
+  }
+  if (!(typeof e.latest === "number" && isFinite(e.latest) && e.latest > 0)) return "latest must be a number above 0";
+  if (e.last != null && !(typeof e.last === "number" && isFinite(e.last) && e.last > 0)) return "last must be a number above 0";
+  if (!(isInt(e.fy, 18) && e.fy <= maxFy)) return "fy must be a whole number from 18 to " + maxFy;
+  if (e.funding != null && e.funding !== "" && e.funding !== "Y" && e.funding !== "N") return "funding must be Y, N or blank";
+  return null;
+}
+
+// Cells to write for the lookup's entries. rows = Prospects from row 5, read under the lock just before writing:
+// an entry whose row has D or H filled by now is skipped as "changed"; E and G fill only when blank.
+function planRevenue(rows, found, maxFy) {
+  var at = {}, seen = {}, updates = [], written = [], skipped = [];
+  rows.forEach(function (r, i) {
+    var k = String(r[0]).trim().toLowerCase();
+    if (revenueRow(r, i) && !(k in at)) at[k] = i;
+  });
+  found.forEach(function (e) {
+    var brand = e && typeof e.brand === "string" ? e.brand.trim() : "", k = brand.toLowerCase();
+    var why = !e || typeof e !== "object" ? "not an object" : !brand ? "brand missing" : seen[k] ? "duplicate brand"
+      : !(k in at) ? "not on Prospects" : revenueProblem(e, maxFy);
+    if (brand) seen[k] = true;
+    if (why) { skipped.push({ brand: brand, reason: why }); return; }
+    var i = at[k], r = rows[i], row = 5 + i;
+    if (r[LIB_REV.latest] !== "" || r[LIB_REV.source] !== "") { skipped.push({ brand: brand, reason: "changed" }); return; }
+    function put(col, v) { updates.push({ row: row, col: colLetter(col), value: v }); }
+    if (e.latest != null) {
+      put(LIB_REV.latest, e.latest);
+      if (e.last != null && r[LIB_REV.last] === "") put(LIB_REV.last, e.last);
+      if ((e.funding === "Y" || e.funding === "N") && r[LIB_REV.funding] === "") put(LIB_REV.funding, e.funding);
+    }
+    put(LIB_REV.source, e.source.trim());
+    written.push(brand);
+  });
+  return { updates: updates, written: written, skipped: skipped };
+}
+
 if (typeof module !== "undefined") {
   module.exports = { LIB_TABS: LIB_TABS, LIB_READ_TABS: LIB_READ_TABS, LIB_LOG_TABS: LIB_LOG_TABS,
     compareHeaders: compareHeaders, isRunId: isRunId, colLetter: colLetter, colIndex: colIndex,
@@ -664,5 +723,6 @@ if (typeof module !== "undefined") {
     LIB_SWEEP_BRANDS_HEADERS: LIB_SWEEP_BRANDS_HEADERS, LIB_PROSPECT_SWEEP_HEADERS: LIB_PROSPECT_SWEEP_HEADERS,
     isCompleteSweepRun: isCompleteSweepRun,
     classifySweeps: classifySweeps, sweepBrandRows: sweepBrandRows, LIB_REG_LABELS: LIB_REG_LABELS, LIB_TRACKS: LIB_TRACKS,
-    prefill: prefill, planProspects: planProspects, prospectRanges: prospectRanges };
+    prefill: prefill, planProspects: planProspects, prospectRanges: prospectRanges,
+    fyNow: fyNow, revenueTodo: revenueTodo, planRevenue: planRevenue };
 }

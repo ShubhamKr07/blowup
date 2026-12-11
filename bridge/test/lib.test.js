@@ -605,3 +605,67 @@ test("classifySweeps: a price shown with a thousands separator is still read as 
   assert.deepEqual(uniqPrices(pick(e, "Dot & Key").rows), [1299]);
 });
 function uniqPrices(rows) { return [...new Set(rows.map((r) => r.price))]; }
+
+// ---- Revenue lookup (part 3) ----
+
+function revRow(brand, over) {
+  const r = new Array(8).fill("");
+  r[0] = brand;
+  Object.entries(over || {}).forEach(([k, v]) => { r[Number(k)] = v; });
+  return r;
+}
+const REV_ROWS = [revRow("Example: GlowLab (fictional)"), revRow("Test: Fixture Co (fictional)"),
+  revRow("Glowco"), revRow("Has Revenue", { 3: "12.0" }), revRow("Has Source", { 7: "Not found: Inc42, Entrackr (2026-12-01)" }),
+  revRow("Typed E", { 4: "40" })];
+const HIT = { brand: "Glowco", latest: 50, last: 40, fy: 25, funding: "Y", source: "Unconfirmed: Inc42 FY25 https://inc42.com/company/glowco/" };
+
+test("fyNow: April starts the next financial year", () => {
+  assert.equal(L.fyNow(new Date(2026, 2, 31)), 26);
+  assert.equal(L.fyNow(new Date(2026, 3, 1)), 27);
+});
+
+test("revenueTodo: only rows with D and H blank; example and Test rows never listed", () => {
+  assert.deepEqual(L.revenueTodo(REV_ROWS), ["Glowco", "Typed E"]);
+});
+
+test("planRevenue: a found entry fills D, E, G and H of the brand's row", () => {
+  const p = L.planRevenue(REV_ROWS, [HIT], 27);
+  assert.deepEqual(p.updates, [{ row: 7, col: "D", value: 50 }, { row: 7, col: "E", value: 40 },
+    { row: 7, col: "G", value: "Y" }, { row: 7, col: "H", value: HIT.source }]);
+  assert.deepEqual(p.written, ["Glowco"]);
+  assert.deepEqual(p.skipped, []);
+});
+
+test("planRevenue: E and G fill only when blank; a miss writes only H", () => {
+  const typed = L.planRevenue(REV_ROWS, [Object.assign({}, HIT, { brand: "Typed E" })], 27);
+  assert.deepEqual(typed.updates.map((u) => u.col), ["D", "G", "H"]);
+  const miss = L.planRevenue(REV_ROWS, [{ brand: "glowco", latest: null, source: "Not found: Inc42, Entrackr (2026-12-11)" }], 27);
+  assert.deepEqual(miss.updates, [{ row: 7, col: "H", value: "Not found: Inc42, Entrackr (2026-12-11)" }]);
+});
+
+test("planRevenue: a row filled since todo is skipped as changed", () => {
+  const p = L.planRevenue(REV_ROWS, [Object.assign({}, HIT, { brand: "Has Revenue" }), Object.assign({}, HIT, { brand: "Has Source" })], 27);
+  assert.deepEqual(p.updates, []);
+  assert.deepEqual(p.skipped, [{ brand: "Has Revenue", reason: "changed" }, { brand: "Has Source", reason: "changed" }]);
+});
+
+test("planRevenue: bad entries are refused with a reason", () => {
+  const bad = [
+    [Object.assign({}, HIT, { brand: "Test: Fixture Co (fictional)" }), "not on Prospects"],
+    [Object.assign({}, HIT, { brand: "Example: GlowLab (fictional)" }), "not on Prospects"],
+    [Object.assign({}, HIT, { brand: "Nobody" }), "not on Prospects"],
+    [Object.assign({}, HIT, { latest: "50" }), "latest must be a number above 0"],
+    [Object.assign({}, HIT, { latest: 0 }), "latest must be a number above 0"],
+    [Object.assign({}, HIT, { last: -1 }), "last must be a number above 0"],
+    [Object.assign({}, HIT, { fy: 17 }), "fy must be a whole number from 18 to 27"],
+    [Object.assign({}, HIT, { fy: 28 }), "fy must be a whole number from 18 to 27"],
+    [Object.assign({}, HIT, { funding: "yes" }), "funding must be Y, N or blank"],
+    [Object.assign({}, HIT, { source: " " }), "source must be text"],
+    [{ brand: "Glowco", latest: null, last: 4, source: "Not found" }, "an entry without a figure carries only a 'Not found' source"],
+    [{ brand: "", latest: 1 }, "brand missing"],
+  ];
+  bad.forEach(([e, why]) => assert.deepEqual(L.planRevenue(REV_ROWS, [e], 27).skipped, [{ brand: e.brand.trim(), reason: why }], why));
+  const dup = L.planRevenue(REV_ROWS, [HIT, HIT], 27);
+  assert.deepEqual(dup.written, ["Glowco"]);
+  assert.deepEqual(dup.skipped, [{ brand: "Glowco", reason: "duplicate brand" }]);
+});

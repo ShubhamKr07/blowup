@@ -10,6 +10,7 @@ function doPost(e) {
     if (req.op === "setup") return reply(setupOp());
     if (req.op === "append") return reply(appendOp(req.tab, req.rows));
     if (req.op === "refresh") return reply(refreshOp());
+    if (req.op === "revenue") return reply(revenueOp(req.found));
     return reply({ ok: false, error: "bad_request", details: "unknown op" });
   } catch (x) {
     console.error(x && x.stack ? x.stack : String(x));
@@ -256,4 +257,29 @@ function installTrigger() {
     if (t.getHandlerFunction() === "dailyRefresh") ScriptApp.deleteTrigger(t);
   });
   ScriptApp.newTrigger("dailyRefresh").timeBased().everyDays(1).atHour(6).create();
+}
+
+// ---- Revenue lookup (part 3): the Mac command asks for todo, then sends what it found ----
+
+function revenueOp(found) {
+  if (found !== undefined && !Array.isArray(found)) return { ok: false, error: "bad_request", details: "found must be a list" };
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) return { ok: false, error: "busy" };
+  try {
+    var ss = SpreadsheetApp.getActive();
+    var bad = schemaProblems(ss, ["Prospects"]);
+    if (bad) return bad;
+    // Read under the lock immediately before writing: a row someone filled since todo is skipped as "changed".
+    var rows = prospectsTo(sheetOf(ss, "Prospects"), "H");
+    if (found === undefined) return { ok: true, todo: revenueTodo(rows) };
+    var plan = planRevenue(rows, found, fyNow(new Date()));
+    if (plan.updates.length) {
+      Sheets.Spreadsheets.Values.batchUpdate({ valueInputOption: "RAW", data: plan.updates.map(function (u) {
+        return { range: "'Prospects'!" + u.col + u.row, values: [[u.value]] };
+      }) }, ss.getId());
+    }
+    return { ok: true, written: plan.written, skipped: plan.skipped };
+  } finally {
+    lock.releaseLock();
+  }
 }
