@@ -39,6 +39,11 @@ class Store(c: Context) : SQLiteOpenHelper(c, "runs.db", null, 1), Queue {
         n == 1
     }
 
+    /** A complete sweep in one transaction: the run, its checks all done, and their rows. Nothing is kept if any part fails. */
+    fun saveComplete(info: RunInfo, labels: List<String>, rows: List<List<Pair<String, List<Any>>>>) = tx {
+        startRun(info, labels).forEachIndexed { i, id -> check(finish(id, "done", "", rows[i])) { "check $id not saved" } }
+    }
+
     fun queueRunRow(row: List<Any>) = tx { db -> queue(db, 0, RUNS, row) }
 
     fun runRowQueued(runId: String): Boolean = readableDatabase.rawQuery(

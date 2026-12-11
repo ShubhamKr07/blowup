@@ -121,6 +121,17 @@ class Halt(why: String, val retry: Boolean) : Exception(why)
 fun keepOnlyFull(pin: String, read: SweepRead): SweepRead =
     if (read.complete && read.slots.isNotEmpty()) read else throw Halt("$pin: ${read.note.ifEmpty { "No results read" }}", true)
 
+/** A Run ID later than [last] (Run IDs have minute precision): waits for the next minute when needed. [stop] ends the wait. */
+fun freshRunId(last: String?, now: () -> Long, sleep: (Long) -> Unit, stop: () -> Boolean = { false }): String {
+    var id = runIdAt(now())
+    while (last != null && id <= last) {
+        if (stop()) throw Halt("Stopped by you", false)
+        sleep(5_000)
+        id = runIdAt(now())
+    }
+    return id
+}
+
 /** Runs [attempt] 1, and attempt 2 once if the first halts with retry; a final halt or the second halt is thrown. */
 fun <T> withOneRestart(onRestart: (Halt) -> Unit, attempt: (Int) -> T): T =
     try { attempt(1) } catch (h: Halt) {

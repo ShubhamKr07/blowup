@@ -14,6 +14,8 @@ class SweepRunner(
 ) {
     @Volatile var stopRequested = false
 
+    private var lastId: String? = null
+
     private class Attempt(val run: RunInfo, val rows: List<List<List<Any>>>, val shotsFailed: Int)
 
     fun run(progress: (String) -> Unit): String {
@@ -32,8 +34,7 @@ class SweepRunner(
             return "Sweep incomplete, nothing written to the sheet ($earlier${h.message})"
         }
         val run = done.run
-        val ids = store.startRun(run, plan.pins.map { "${it.pin} sweep ${plan.keyword.keyword}" })
-        ids.forEachIndexed { i, id -> store.finish(id, "done", "", done.rows[i].map { SWEEP to it }) }
+        store.saveComplete(run, plan.pins.map { "${it.pin} sweep ${plan.keyword.keyword}" }, done.rows.map { r -> r.map { SWEEP to it } })
         val shots = if (done.shotsFailed > 0) "${done.shotsFailed} screenshot(s) could not be saved" else null
         return listOfNotNull(first?.let { "Restarted once (attempt 1: ${it.message})" }, shots, closeRun(store, bridge, run))
             .joinToString(". ")
@@ -42,7 +43,10 @@ class SweepRunner(
     /** Reads every PIN in plan order; returns its rows, or throws Halt. A halted attempt's screenshots are deleted. */
     private fun attempt(n: Int, reader: Reader, progress: (String) -> Unit): Attempt {
         val k = plan.keyword
-        val run = RunInfo(runIdAt(System.currentTimeMillis()), listOf("Sweep: ${k.keyword}"), plan.region, plan.pins.size)
+        // A new Run ID for every attempt, later than any saved run: a restart never reuses an ID or its screenshot folder.
+        val id = freshRunId(maxOf(lastId ?: "", store.lastRun() ?: "").ifEmpty { null }, System::currentTimeMillis, Thread::sleep) { stopRequested }
+        lastId = id
+        val run = RunInfo(id, listOf("Sweep: ${k.keyword}"), plan.region, plan.pins.size)
         val dir = shotsDir(svc, run.id)
         val blinkit = Blinkit(reader, setup.topN)
         val rows = mutableListOf<List<List<Any>>>()

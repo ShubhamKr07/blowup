@@ -216,4 +216,17 @@ class SweepTest {
         assertFalse(final.retry)
         assertEquals(listOf(1), tried)
     }
+
+    @Test
+    fun aRestartInTheSameMinuteWaitsForANewRunId() {
+        val t0 = 1_765_430_000_000L // some instant; the test only compares against runIdAt of it
+        var t = t0
+        val slept = mutableListOf<Long>()
+        val first = runIdAt(t0)
+        val second = freshRunId(first, { t }, { slept += it; t += it })
+        assertTrue("$second > $first", second > first)
+        assertTrue(slept.isNotEmpty())
+        assertEquals(first, freshRunId(null, { t0 }, { error("no wait without a previous ID") }))
+        assertEquals("Stopped by you", assertThrows(Halt::class.java) { freshRunId(first, { t0 }, {}, { true }) }.message)
+    }
 }
