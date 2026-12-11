@@ -34,8 +34,8 @@
  wt, MAP(tier, LAMBDA(t, IF(t="High", KW_HIGH, IF(t="Low", KW_LOW, KW_MED)))),
  avg, MAP(reg, kw, rid, LAMBDA(r, x, id, IF(DATEVALUE(LEFT(id,10)) >= IFERROR(MAX(FILTER(Runs!H2:H, Runs!I2:I="Complete", Runs!C2:C=r, Runs!B2:B="Sweep: "&x)), 0) - WINDOW, "Y", "N"))),
  hit, (org+spn)>0,
- seen, MAP(pr, LAMBDA(p, IF(SUM((pr=p)*hit)>0, "Y", "N"))),
+ seen, MAP(pr, reg, LAMBDA(p, x, IF(SUM((pr=p)*(reg=x)*hit)>0, "Y", "N"))),
  sw, HSTACK(CHOOSEROWS(wts, gr), IF(gr,"Sweep"), CHOOSEROWS(pa, pr), reg, CHOOSEROWS(wcity, gr), pin, pl, IF(gr,"Generic"), kw, best, org, spn, tot, top, topsp, IF(gr,""), tier, wt, org*wt, spn*wt, tot*wt, rid, rid&"|"&pl&"|"&pin&"|"&kw&"|"&CHOOSEROWS(pa, pr), IF(gr,"Complete"), avg, seen),
- head, IF(ISNA(ROWS(aud)), hdr, IF(ISERROR(ROWS(aud)), aud, VSTACK(hdr, aud))),
+ head, IF(ISNA(ROWS(aud)), hdr, IF(ISERROR(ROWS(aud)), aud, VSTACK(hdr, HSTACK(aud, IF(SEQUENCE(ROWS(aud)), ""))))),
  IFNA(IF(ISNA(ROWS(sw)), head, IF(ISERROR(ROWS(sw)), sw, VSTACK(head, sw))), "")
 ))

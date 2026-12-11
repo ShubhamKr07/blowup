@@ -17,7 +17,8 @@
 - The All Searches formula is exactly the text of `scripts/sheet/all_searches.formula`. Do not retype it: load it with `python3 -c 'import json,sys;print(json.dumps([[open(sys.argv[1]).read().strip()]]))' scripts/sheet/all_searches.formula` and pass that JSON as `formulas` to `update_formulas`. If it must change, change the file first and commit it.
 - All Searches: hidden tab, placed right after Sweep Brands, 20,000 rows × 26 columns (A–Z). Nobody types in it.
 - Health cell: `'Start Here'!B73`, label `A73` `All Searches`, section label `A72` `Sweep search`. Values exactly `OK` or `Error: All Searches`. Leaderboard title-row warning in `Leaderboard!C1`.
-- Never-seen list: `'Sweep Board'!Q12` header `Prospects never seen in sweeps of their category`, list from `Q13`, `None` when empty.
+- Never-seen list: `'Sweep Board'!Q12` header `Prospects never seen in sweeps of their category`, list from `Q13` as `Brand (Region)`, `None` when empty.
+- Speed gate: a write-then-read of `'Start Here'!B73` after a change to Sweep Log must return within 10 s (scratch at 10× load, and live). Over 10 s: stop, roll back (Task 4 "Rollback"), and report; moving the sweep block to a bridge-written tab is then a new spec for the owner, not part of this plan.
 - Tab sheetIds (a Drive copy keeps them): Leaderboard `1543502750`, Scorecard `2040237286`.
 - Fixture prospect `Test: Fixture Co (fictional)`, Status `Test fixture`. Its expected values are the table in spec 2026-12-05 section 4 (copied into Task 2 Step 5 below).
 - No step may change an expected value to match the sheet. A failed check: stop, report the cell, the expected and the actual value.
@@ -40,6 +41,8 @@
 - Load: with 10× the sweep rows (800 Sweep Log rows, 20 runs) the tab held 400 sweep rows and read back in 2.5 s including tool latency, under the spec's 10 s limit. No bridge fallback needed.
 - Edge cases passed: a run with Failed = 1 gave no rows; a group with one slot blank gave no rows; Prospects `dot and key` matched Sweep Log `Dot & Key`; a brand never seen got Z = `N` on all its rows and appeared on the Sweep Board list; runs 32–40 days before the latest sweep were In average `N`; typing in `'All Searches'!B1` turned A1 to `#REF!`, the health cell to `Error: All Searches` and Leaderboard C1 to the same text.
 - `findReplace` `'Search Log'!` to `'All Searches'!` changed 600 Leaderboard formulas and 216 Scorecard formulas.
+- Timing method: the connector's read waits for recalculation, so the gap between the write returning and the read returning is an upper bound on recalculation time.
+- Changed after the prototype (Codex plan review, 2026-12-11): Z is computed per prospect **and region** (a brand seen in Delhi NCR but not in Bengaluru gets `Y` on its Delhi rows and `N` on its Bengaluru rows, as spec section 3 says "of its category and region"); audit rows get an explicit blank Z instead of relying on the outer `IFNA`. The Sweep Board list therefore shows `Brand (Region)`. Task 3 is the test of these two changes.
 
 ---
 
@@ -182,7 +185,7 @@ git commit -m "check_criteria: read All Searches, fail on any 'Search Log'! refe
 - [ ] **Step 3: Health cell, title warning, never-seen list.** `update_formulas`:
   - `'Start Here'!A72:C73` → `[["Sweep search","",""],["All Searches","=IF(OR(ISERROR('All Searches'!A1),ISERROR('All Searches'!A2)),\"Error: All Searches\",\"OK\")","OK, or Error: All Searches when that tab's formula fails; the Leaderboard and Scorecard search columns then read nothing. Common cause: someone typed in All Searches, or it ran out of rows."]]`
   - `Leaderboard!C1` → `[["=IF('Start Here'!B73=\"OK\",\"\",'Start Here'!B73)"]]`
-  - `'Sweep Board'!Q12:Q13` → `[["Prospects never seen in sweeps of their category"],["=IFERROR(SORT(UNIQUE(FILTER('All Searches'!C2:C,'All Searches'!Z2:Z=\"N\"))),\"None\")"]]`
+  - `'Sweep Board'!Q12:Q13` → `[["Prospects never seen in sweeps of their category"],["=IFERROR(SORT(UNIQUE(FILTER('All Searches'!C2:C&\" (\"&'All Searches'!D2:D&\")\",'All Searches'!Z2:Z=\"N\"))),\"None\")"]]`
   First `get_values` those ranges: they must be empty; if not, STOP.
 
 - [ ] **Step 4: Health OK.** `get_values` `'Start Here'!B73` → `OK`; `Leaderboard!C1` → blank.
@@ -205,7 +208,7 @@ git commit -m "check_criteria: read All Searches, fail on any 'Search Log'! refe
   - Minimalist: O `8`, P `16`, Q `100%`, R `13%` (20 / 160 = 12.5%), S `35%` (56 / 160), T `7%` (4 / 56), U `100%`.
   - WishCare: O `8`, P `16`, Q `75%` (12 / 16), R `15%` (24 / 160), S `35%`, T `0%`, U `100%`.
 
-- [ ] **Step 6: Spec tests 3 and 4.** From the Step 5 read: no row has B `App` or `Manual`, H `Generic` and C not starting `Test:`. Count sweep rows per (V, F, I): each is 5 (Dot & Key, Hyphen, Minimalist, The Derma Co, WishCare: the Prospects brands of Beauty & personal care in Delhi NCR, `Test:` excluded); 40 sweep rows in all. The fixture's 9 Search Log rows are present unchanged (with their own R–U, X, Y).
+- [ ] **Step 6: Spec tests 3 and 4.** From the Step 5 read: no row has B `App` or `Manual`, H `Generic` and C not starting `Test:`. Count sweep rows per (V, F, I): each is 5 (Dot & Key, Hyphen, Minimalist, The Derma Co, WishCare: the Prospects brands of Beauty & personal care in Delhi NCR, `Test:` excluded); 40 sweep rows in all. The fixture's 9 Search Log rows are present unchanged (with their own R–U, X, Y) and their Z cells are blank (not `#N/A`, not `N`).
 
 - [ ] **Step 7: Spec test 1, fixture unchanged.** Repeat Task 2 Step 5 (all six Scorecard rows and the Leaderboard 31/4/22 check with Status cleared, then restored). Every value equals the baseline.
 
@@ -217,9 +220,15 @@ git commit -m "check_criteria: read All Searches, fail on any 'Search Log'! refe
 
 - [ ] **Step 9: Spec test 5, edge cases** (scratch rows; all on `SCRATCH_ID`). Record counts with one helper cell: `update_formulas` `'Start Here'!Z100` → `[["=COUNTA('All Searches'!A:A)&\" Y=\"&COUNTIF('All Searches'!Y:Y,\"Y\")&\" N=\"&COUNTIF('All Searches'!Y:Y,\"N\")"]]`; read it after each change.
   1. Failed = 1: add Runs row `2026-11-05 09:00`, `Sweep: sunscreen`, `Delhi NCR`, 2, 1, 1, `Complete`, and 20 Sweep Log rows copying the 2026-12-07 02:54 run's 20 rows with V = `2026-11-05 09:00` (`update_formulas` at the first empty Sweep Log row: `=ARRAYFORMULA(LET(s,FILTER('Sweep Log'!A2:W1000,'Sweep Log'!V2:V1000=\"2026-12-07 02:54\"),HSTACK(CHOOSECOLS(s,SEQUENCE(1,21)),IF(CHOOSECOLS(s,1)<>\"\",\"2026-11-05 09:00\"))))`). COUNTA unchanged (no rows for this run). Then set that Runs row's Done/Failed to 2/0: COUNTA rises by 10 and N by 10 (the run is 36 days before the 2026-12-11 sweep: In average `N`, the 40-day case of the spec).
-  2. TOPN − 1: clear the Slot (J) of one original row of run `2026-12-11 14:56` (the Central Noida sectors slot 10 row): COUNTA drops by 5. Restore it.
+  2. Bad groups: on the Central Noida sectors search of run `2026-12-11 14:56` (10 original Sweep Log rows), each change below alone makes COUNTA drop by 5 (that search gives no rows); restore the row after each:
+     a. clear the slot-10 row's Slot (J) (TOPN − 1 slots);
+     b. set the slot-10 row's Slot to `9` (duplicate slot);
+     c. set the slot-10 row's Slot to `x` (non-numeric slot);
+     d. append one extra Sweep Log row copying the slot-10 row with Slot `11` (11 rows), then delete that row's values.
   3. `dot and key`: set `Prospects!A7` to `dot and key`: COUNTA unchanged; its rows keep Z `Y` and the same J–L as `Dot & Key` had. Restore `Dot & Key`.
-  4. Never seen: add `Prospects!A12:C12` → `Zeta Never (fictional)`, `Beauty & personal care`, `Delhi NCR`: every Zeta row has Z `N` and K = L = 0; `'Sweep Board'!Q13` shows `Zeta Never (fictional)`. Clear A12:C12: Q13 shows `None`.
+  4. Never seen: add `Prospects!A12:C12` → `Zeta Never (fictional)`, `Beauty & personal care`, `Delhi NCR`: every Zeta row has Z `N` and K = L = 0; `'Sweep Board'!Q13` shows `Zeta Never (fictional) (Delhi NCR)` while the fixture's audit rows are present (their Z blank). Clear A12:C12: Q13 shows `None`.
+  5. Z per region: add Runs row `2026-12-09 09:00`, `Sweep: sunscreen`, `Bengaluru`, 2, 2, 0, `Complete`, and a Bengaluru copy of the 2026-12-07 02:54 run (WishCare holds no slot in it): at the first empty Sweep Log row `update_formulas` `=ARRAYFORMULA(LET(s,FILTER('Sweep Log'!A2:W1000,'Sweep Log'!V2:V1000=\"2026-12-07 02:54\"),HSTACK(CHOOSECOLS(s,{1,2,3}),IF(CHOOSECOLS(s,1)<>\"\",\"Bengaluru\"),CHOOSECOLS(s,SEQUENCE(1,17,5)),IF(CHOOSECOLS(s,1)<>\"\",\"2026-12-09 09:00\"))))`. Set `Prospects!C11` (WishCare) to `Delhi NCR; Bengaluru`. Expected: WishCare's Bengaluru rows (2) have Z `N`, its Delhi NCR rows keep Z `Y`; Q13 lists `WishCare (Bengaluru)` and not `WishCare (Delhi NCR)`; the other brands have no Bengaluru rows (their Regions are Delhi NCR only). Restore `Prospects!C11` to `Delhi NCR` and set that Runs row's D:F to `1`,`0`,`1`.
+  6. Speed gate at 10× load: at the first empty Sweep Log row `update_formulas` `=ARRAYFORMULA(LET(src,FILTER('Sweep Log'!A2:W1000,('Sweep Log'!V2:V1000=\"2026-12-07 02:54\")+('Sweep Log'!V2:V1000=\"2026-12-11 14:56\")),n,ROWS(src),s,SEQUENCE(9*n),r,MOD(s-1,n)+1,c,INT((s-1)/n)+1,HSTACK(CHOOSEROWS(CHOOSECOLS(src,SEQUENCE(1,21)),r),\"2026-10-\"&TEXT(c,\"00\")&MID(CHOOSEROWS(CHOOSECOLS(src,22),r),11,6))))` and add the 18 matching Runs rows (`2026-10-01 02:54` … `2026-10-09 14:56`; Planned = Done = 2 for `02:54`, 6 for `14:56`; Failed 0; `Complete`). Note the time, read `'Start Here'!Z100`, note the time again: under 10 s, and N rose by 360. Then clear that Sweep Log formula cell and set the 18 Runs rows' D:F to `1`,`0`,`1`.
   5. Error path: `update_values` `'All Searches'!B1` → `x`: `'Start Here'!B73` and `Leaderboard!C1` show `Error: All Searches`. Clear B1: both back to `OK` / blank.
   Clear `'Start Here'!Z100`.
 
@@ -240,10 +249,25 @@ git commit -m "check_criteria: read All Searches, fail on any 'Search Log'! refe
 - Consumes: Task 3's call sequence, proven on the copy.
 - Produces: the live sheet with All Searches, the swap, health cell, warning, list and Data Dictionary rows.
 
-- [ ] **Step 1: Repeat Task 3 Steps 1–4 on `LIVE_ID`**, same calls, same order. The findReplace counts must equal the scratch counts from Task 3 Step 2; if not, STOP before anything else and report.
+- [ ] **Step 0: Preflight and restore point.**
+  - `get_spreadsheet` (fields `sheets.properties`) on `LIVE_ID`: no tab titled `All Searches`; Sweep Brands exists. `get_values` `'Start Here'!A72:C73`, `Leaderboard!C1`, `'Sweep Board'!Q12:Q13`: all empty. Dump Leaderboard and Scorecard formulas (see "How to read formulas back") and save both dump paths in the report: they must contain no `'All Searches'!`, and the count of `'Search Log'!` formulas should match the scratch findReplace counts. Any difference: STOP and report.
+  - Record the current time in the report as the restore point: Google Sheets version history (File > Version history) can restore the whole sheet to it by hand if the rollback below is not enough.
+
+- [ ] **Step 1: Roll out in stages, checking each.** On `LIVE_ID`:
+  1. Task 3 Step 1 (tab and formula). Then `'All Searches'!A1` must be `Timestamp` and `A2` not an error. If not: Rollback step c, STOP.
+  2. Task 3 Step 2, with both `findReplace` requests in **one** `update_spreadsheet` call (one batchUpdate: both apply or neither). Counts must equal the scratch counts. If not: Rollback steps b–c, STOP. A rerun after a stop is safe: a second findReplace finds nothing to change.
+  3. Task 3 Steps 3–4.
+  4. Speed gate: change any Sweep Log cell to its own value with `update_values` (forces a recalculation), note the time, read `'Start Here'!B73`, note the time: under 10 s. Over 10 s: Rollback, STOP and report.
+
+- [ ] **Rollback (only when a step above says so).** Undo in reverse order, each step only if it was done:
+  a. clear `'Start Here'!A72:C73`, `Leaderboard!C1`, `'Sweep Board'!Q12:Q13`;
+  b. one `update_spreadsheet` with two `findReplace` requests `'All Searches'!` to `'Search Log'!` (`includeFormulas: true`, `matchCase: true`, sheetIds `1543502750` and `2040237286`); the counts must equal the forward counts;
+  c. `deleteSheet` the All Searches tab (sheetId from the addSheet reply).
+  Then dump Leaderboard and Scorecard formulas again and compare with the Step 0 dumps: identical. Report what was rolled back.
 
 - [ ] **Step 2: Live checks.**
   - `'Start Here'!B73` = `OK`; `Leaderboard!C1` blank.
+  - Speed gate passed (Step 1.4).
   - Spec test 4 on live: for each (Run ID, PIN, Keyword) in All Searches sweep rows, the row count equals the number of Prospects brands (rows 6+, not `Test:`, not blank) of that keyword's category whose Regions include the run's region.
   - If Runs still has only the two sweep runs of Task 2 Step 2: Leaderboard Minimalist and WishCare O–U equal Task 3 Step 5. Otherwise record their values in the report.
   - Dump Leaderboard and Scorecard formulas from `LIVE_ID` and run the checker on both: `0 wrong`.
@@ -261,9 +285,9 @@ git commit -m "check_criteria: read All Searches, fail on any 'Search Log'! refe
  ["All Searches","J–O (sweep rows)","Best rank, organic, sponsored, total sponsored, Brand at #1, #1 sponsored","Formula","As Search Log","J the brand's lowest slot (blank if absent); K its slots with Sponsored N; L with Sponsored Y; M all sponsored slots; N Brand of slot 1; O Sponsored of slot 1. Brand names compared in lower case, '&' as 'and', punctuation and spaces removed. An ad and an organic card of the same product are two slots.","Sweep Log J, O, Q"],
  ["All Searches","Q–U (sweep rows)","Tier, weight, weighted slots","Formula","As Search Log","Q the Keywords tier of the Generic, Prospect-blank row for the category and keyword (blank = Medium); R–U as Search Log.","Keywords A–D, F; Start Here KW_HIGH, KW_MED, KW_LOW"],
  ["All Searches","V–Y (sweep rows)","Run ID, Check key, Run status, In average","Formula","Text; Complete; Y/N","V the sweep Run ID; W Run ID|Platform|PIN|Keyword|Prospect; X Complete; Y = Y when the run date is on or after the latest Complete sweep of that keyword in that region minus WINDOW days.","Sweep Log V; Runs B, C, H, I; Start Here WINDOW"],
- ["All Searches","Z","Brand seen in sweeps?","Formula","Y/N (sweep rows only)","Y when the brand holds a slot in any sweep row of its category and region; N usually means the Prospects name differs from the Brands tab name.","Sweep Log Q; Prospects A"],
+ ["All Searches","Z","Brand seen in sweeps?","Formula","Y/N (sweep rows only)","Y when the brand holds a slot in any sweep row of its category in this row's region; N in every region usually means the Prospects name differs from the Brands tab name.","Sweep Log Q; Prospects A"],
  ["Start Here","B73","All Searches health","Formula","OK / Error: All Searches","Error when All Searches A1 or A2 is an error (someone typed in the tab, or it ran out of rows); Leaderboard C1 then shows the same text and the search columns read nothing.","All Searches A1:A2"],
- ["Sweep Board","Q12 and below","Prospects never seen in sweeps of their category","Formula","Brand names, or None","Prospects brands with All Searches Z = N.","All Searches C, Z"]]
+ ["Sweep Board","Q12 and below","Prospects never seen in sweeps of their category","Formula","Brand names, or None","Prospects brand and region pairs with All Searches Z = N, shown as Brand (Region).","All Searches C, Z"]]
 ```
 
   Format the section row like the other grey section rows (copy the format of the `Sweep to Prospects (part 1)` section row with `copyPaste` `PASTE_FORMAT`).
