@@ -4,8 +4,9 @@ import android.accessibilityservice.AccessibilityService
 import java.io.File
 
 /**
- * One category sweep (sweep spec 3-5): one check per PIN, in plan order. A PIN is done (Complete), flagged (Partial)
- * or failed (no rows kept); its rows are saved with its state, sent as they come, and the Runs row closes the run.
+ * One category sweep (sweep spec 3-5), all or nothing (owner, 2026-12-11): every PIN must be read in full. Rows are held
+ * in memory; a PIN that fails or is cut short halts the attempt and nothing of it reaches the Store or the sheet. A
+ * halted attempt restarts once from the first PIN with a new Run ID; only a complete attempt is saved, sent and closed.
  */
 class SweepRunner(
     private val svc: AccessibilityService, private val store: Store, private val bridge: Bridge,
@@ -13,66 +14,72 @@ class SweepRunner(
 ) {
     @Volatile var stopRequested = false
 
+    private class Attempt(val run: RunInfo, val rows: List<List<List<Any>>>, val shotsFailed: Int)
+
     fun run(progress: (String) -> Unit): String {
-        val k = plan.keyword
-        val run = RunInfo(runIdAt(System.currentTimeMillis()), listOf("Sweep: ${k.keyword}"), plan.region, plan.pins.size)
-        val ids = store.startRun(run, plan.pins.map { "${it.pin} sweep ${k.keyword}" })
         val reader = Reader(svc) { why ->
             progress(why)
             stopRequested
         }
-        val blinkit = Blinkit(reader, setup.topN)
-        var stop: String? = null
-        var resetFailed = false
-        var shotsFailed = 0
-        for ((i, p) in plan.pins.withIndex()) {
-            if (stopRequested) { stop = "Stopped by you"; break }
-            progress("${i + 1}/${plan.pins.size} · ${p.pin} · sweep ${k.keyword}")
-            try {
-                if (!blinkit.setLocation(p)) {
-                    store.finish(ids[i], "failed", "Location not confirmed", emptyList())
-                    continue
-                }
-                val shot = "${p.pin}.png"
-                var shotSaved = false
-                val read = blinkit.sweep(k.keyword) {
-                    // The PIN's evidence; a failed screenshot only counts as missing, the read goes on.
-                    shotSaved = runCatching { reader.screenshot(File(shotsDir(svc, run.id), shot)) }.getOrDefault(false) == true
-                    if (!shotSaved) shotsFailed++
-                }
-                if (read.slots.isEmpty()) {
-                    store.finish(ids[i], "failed", read.note, emptyList())
-                } else {
-                    val rows = sweepRows(timestampAt(System.currentTimeMillis()), run.id, k, p, read, setup.brands,
-                        if (shotSaved) shot else "")
-                    store.finish(ids[i], if (read.complete) "done" else "flagged", read.note, rows.map { SWEEP to it })
-                }
-                resetFailed = false
-            } catch (e: Blocked) {
-                store.finish(ids[i], "failed", "Block screen: ${e.message}", emptyList())
-                stop = "Block screen (${e.message}): run stopped, nothing was tried to get past it"
-                break
-            } catch (e: NotInFront) {
-                store.finish(ids[i], "failed", e.message.orEmpty(), emptyList())
-                stop = "Stopped by you while Blinkit was not in front"
-                break
-            } catch (e: Exception) {
-                // A block screen behind the error stops the run; it is never reset past (pilot spec 4.6).
-                val block = runCatching { blockReason(reader.texts()) }.getOrNull()
-                if (block != null) {
-                    store.finish(ids[i], "failed", "Block screen: $block", emptyList())
-                    stop = "Block screen ($block): run stopped, nothing was tried to get past it"
-                    break
-                }
-                store.finish(ids[i], "failed", e.message ?: e.toString(), emptyList())
-                // The next PIN starts with a relaunch (setLocation); a second failure in a row stops the run.
-                if (resetFailed) { stop = "Screen still not recognised after a reset: ${e.message}"; break }
-                resetFailed = true
-            }
-            val f = flush(store, bridge)
-            if (f is Flush.Stop) { stop = f.why; break }
+        var first: Halt? = null
+        val done = try {
+            withOneRestart({ h ->
+                first = h
+                progress("Attempt 1 discarded (${h.message}); starting again from the first PIN")
+            }) { n -> attempt(n, reader, progress) }
+        } catch (h: Halt) {
+            val earlier = first?.let { "attempt 1: ${it.message}; attempt 2: " }.orEmpty()
+            return "Sweep incomplete, nothing written to the sheet ($earlier${h.message})"
         }
-        val shots = if (shotsFailed > 0) "$shotsFailed screenshot(s) could not be saved" else null
-        return listOfNotNull(stop, shots, closeRun(store, bridge, run)).joinToString(". ")
+        val run = done.run
+        val ids = store.startRun(run, plan.pins.map { "${it.pin} sweep ${plan.keyword.keyword}" })
+        ids.forEachIndexed { i, id -> store.finish(id, "done", "", done.rows[i].map { SWEEP to it }) }
+        val shots = if (done.shotsFailed > 0) "${done.shotsFailed} screenshot(s) could not be saved" else null
+        return listOfNotNull(first?.let { "Restarted once (attempt 1: ${it.message})" }, shots, closeRun(store, bridge, run))
+            .joinToString(". ")
+    }
+
+    /** Reads every PIN in plan order; returns its rows, or throws Halt. A halted attempt's screenshots are deleted. */
+    private fun attempt(n: Int, reader: Reader, progress: (String) -> Unit): Attempt {
+        val k = plan.keyword
+        val run = RunInfo(runIdAt(System.currentTimeMillis()), listOf("Sweep: ${k.keyword}"), plan.region, plan.pins.size)
+        val dir = shotsDir(svc, run.id)
+        val blinkit = Blinkit(reader, setup.topN)
+        val rows = mutableListOf<List<List<Any>>>()
+        var shotsFailed = 0
+        try {
+            for ((i, p) in plan.pins.withIndex()) {
+                if (stopRequested) throw Halt("Stopped by you", false)
+                progress("${if (n > 1) "Attempt $n · " else ""}${i + 1}/${plan.pins.size} · ${p.pin} · sweep ${k.keyword}")
+                val read = try {
+                    if (!blinkit.setLocation(p)) throw Halt("${p.pin}: Location not confirmed", true)
+                    var shotSaved = false
+                    val r = blinkit.sweep(k.keyword) {
+                        // The PIN's evidence; a failed screenshot only counts as missing, the read goes on.
+                        shotSaved = runCatching { reader.screenshot(File(dir, "${p.pin}.png")) }.getOrDefault(false) == true
+                        if (!shotSaved) shotsFailed++
+                    }
+                    keepOnlyFull(p.pin, r) to shotSaved
+                } catch (e: Halt) {
+                    throw e
+                } catch (e: Blocked) {
+                    throw Halt("Block screen (${e.message}) at ${p.pin}: run stopped, nothing was tried to get past it", false)
+                } catch (e: NotInFront) {
+                    throw Halt("Stopped by you while Blinkit was not in front", false)
+                } catch (e: Exception) {
+                    // A block screen behind the error stops the run; it is never reset past (pilot spec 4.6).
+                    runCatching { blockReason(reader.texts()) }.getOrNull()?.let {
+                        throw Halt("Block screen ($it) at ${p.pin}: run stopped, nothing was tried to get past it", false)
+                    }
+                    throw Halt("${p.pin}: ${e.message ?: e}", true)
+                }
+                rows += sweepRows(timestampAt(System.currentTimeMillis()), run.id, k, p, read.first, setup.brands,
+                    if (read.second) "${p.pin}.png" else "")
+            }
+        } catch (h: Halt) {
+            dir.deleteRecursively()
+            throw h
+        }
+        return Attempt(run, rows, shotsFailed)
     }
 }

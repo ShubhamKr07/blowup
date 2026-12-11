@@ -35,19 +35,20 @@ Per PIN, reusing the tested Blinkit steps: set location and check the header, se
 **Merging screens by rows.** Blinkit lays results out in rows (3 cards a row on the tablet's phone layout). On each screen the reader groups whole cards into rows by their top edge. Rows are compared card by card: name and size, and the Ad badge whenever both sightings show the card's top (a top-cut card may have lost its badge). After a scroll of less than one screen, it joins the new screen's rows onto the sequence where they overlap.
 
 - **Overlap rule:** the last k rows of the sequence equal the first k rows of the new screen, with k >= 1.
-- **One alignment only:** if more than one k fits (repeated rows), or none fits, the alignment is ambiguous or lost. Reading stops at the last certain slot, and the PIN is Partial. Duplicates are never merged or split by guesswork.
+- **One alignment only:** if more than one k fits (repeated rows), or none fits, the alignment is ambiguous or lost. Reading stops and the sweep attempt halts (section 4, all or nothing). Duplicates are never merged or split by guesswork.
 - An ad and an organic copy of one product sit in different rows with different neighbours and sponsored flags, so they stay two slots.
 - Reading stops at N slots, or when a scroll adds no new rows.
 
 **Guards unchanged:** Blinkit alone on screen before every action, block screens (login, CAPTCHA, "unusual activity") stop the run, human pacing. One screenshot per PIN, after the first screen of results.
 
-**PIN outcome:** each PIN ends in exactly one state, shown in the app and written on every row of that PIN (Sweep Log column Read).
+**PIN outcome:** each PIN ends Complete or the sweep attempt halts.
 
-- **Complete:** location confirmed and N slots read with certain alignment. Also Complete: fewer than N because the list ended, meaning a scroll moved nothing while a "no more results" state was seen. The calibration step for this plan records what Blinkit shows at the end of a list. Until that is confirmed, a short list counts as Partial.
-- **Partial:** location confirmed, some slots read, but the alignment was lost or ambiguous, or the list ending was not confirmed. Its rows are kept, with Read = Partial.
-- **Failed:** location not confirmed, a block, no cards read, or the bridge refused the PIN's rows. No rows are kept. It counts as Failed in Runs, and the app lists it with its reason.
+- **Complete:** location confirmed and N slots read with certain alignment. Also Complete: fewer than N because the list ended, meaning a scroll moved nothing while a "no more results" state was seen. Calibration found no such state for a generic keyword (Blinkit keeps filling with related products), so today a short list halts the attempt.
+- **Halt:** anything else (location not confirmed, no cards read, alignment lost or ambiguous, list end not confirmed, an unrecognised screen, a block screen, Stop).
 
-Runs: Done = Complete + Partial PINs, Failed = Failed PINs.
+**All or nothing (owner, 2026-12-11):** no incomplete sweep feeds the sheet. Rows are held on the tablet until every PIN is Complete; only then is the run saved, its Sweep Log rows sent and its Runs row written. A halted attempt is discarded with its screenshots and restarts once from the first PIN with a new Run ID. A second halt, a block screen or Stop ends the sweep with nothing written, and the app says why. Discarded reads do not count toward DAILY_CAP; only rows in the sheet do. The Sweep Board counts only runs whose Done equals Planned with 0 Failed.
+
+Runs: Done = Planned, Failed = 0 for every sweep run the app writes.
 
 ## 5. Rows (bridge)
 
@@ -95,8 +96,8 @@ The Runs row is reused, with a typed subject instead of a prospect name: Prospec
 
 - `validateRun` gets a sweep branch: a subject starting `Sweep: ` must name an active generic keyword, and the region must exist. The prospect checks are skipped for it.
 - Prospect names starting `Sweep:` are refused, so the two can never collide.
-- Units: Planned checks = PINs planned, Done = Complete + Partial PINs, Failed = Failed PINs. The existing close check (Sweep Log rows for the run >= Done) holds because every Done PIN writes at least one row.
-- The app's outbox, retry and "Close as Partial" work unchanged.
+- Units: Planned checks = PINs planned, Done = Complete PINs (= Planned), Failed = 0. The existing close check (Sweep Log rows for the run >= Done) holds because every Done PIN writes at least one row.
+- The app's outbox and retry work unchanged. A sweep run is saved only once complete, so it never needs "Close as Partial".
 
 ## 6. Sheet
 

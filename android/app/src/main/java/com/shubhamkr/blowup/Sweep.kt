@@ -113,3 +113,18 @@ fun sweepPlan(setup: Setup, region: String, keyword: Keyword, secondsPerPin: Int
 
 /** How one PIN's read ended (spec 4): Complete with N slots, else Partial with the reason; no slots means Failed. */
 data class SweepRead(val slots: List<Card>, val complete: Boolean, val note: String)
+
+/** Stops a sweep attempt; nothing of it reaches the sheet. [retry]: the sweep may start again from the first PIN. */
+class Halt(why: String, val retry: Boolean) : Exception(why)
+
+/** Only a PIN read in full is kept (all-or-nothing sweeps, owner 2026-12-11); anything less halts the attempt. */
+fun keepOnlyFull(pin: String, read: SweepRead): SweepRead =
+    if (read.complete && read.slots.isNotEmpty()) read else throw Halt("$pin: ${read.note.ifEmpty { "No results read" }}", true)
+
+/** Runs [attempt] 1, and attempt 2 once if the first halts with retry; a final halt or the second halt is thrown. */
+fun <T> withOneRestart(onRestart: (Halt) -> Unit, attempt: (Int) -> T): T =
+    try { attempt(1) } catch (h: Halt) {
+        if (!h.retry) throw h
+        onRestart(h)
+        attempt(2)
+    }

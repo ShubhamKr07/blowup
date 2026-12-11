@@ -3,6 +3,8 @@ package com.shubhamkr.blowup
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -175,5 +177,43 @@ class SweepTest {
             .put(JSONObject().put("Alias", "").put("Brand", "Blank").put("Category", ""))
         assertEquals(listOf(BrandAlias("dot & key", "Dot & Key", "Beauty & personal care")), parseSetup(reply(b)).brands)
         assertEquals(emptyList<BrandAlias>(), parseSetup(reply(null)).brands)
+    }
+
+    // All-or-nothing sweeps (owner, 2026-12-11): a PIN that is not read in full halts the attempt.
+    @Test
+    fun onlyAFullReadIsKept() {
+        val full = SweepRead(List(10) { card("Dot & Key Sunscreen $it") }, true, "")
+        assertEquals(full, keepOnlyFull("110017", full))
+        val short = assertThrows(Halt::class.java) {
+            keepOnlyFull("110017", SweepRead(List(4) { card("x $it") }, false, "Read stopped: row alignment lost"))
+        }
+        assertEquals("110017: Read stopped: row alignment lost", short.message)
+        assertTrue(short.retry)
+        assertEquals("110017: No results read", assertThrows(Halt::class.java) { keepOnlyFull("110017", SweepRead(emptyList(), false, "")) }.message)
+    }
+
+    @Test
+    fun aSweepRestartsOnceAfterARetryableHalt() {
+        val tried = mutableListOf<Int>()
+        val restarts = mutableListOf<String>()
+        // First attempt halts, second completes: the second's result is kept.
+        assertEquals("rows of 2", withOneRestart({ restarts += it.message!! }) { n ->
+            tried += n; if (n == 1) throw Halt("110017: Location not confirmed", true) else "rows of $n" })
+        assertEquals(listOf(1, 2), tried)
+        assertEquals(listOf("110017: Location not confirmed"), restarts)
+        // Both halt: the second halt is reported, there is no third attempt.
+        tried.clear()
+        val twice = assertThrows(Halt::class.java) {
+            withOneRestart({}) { n -> tried += n; throw Halt("attempt $n failed", true) }
+        }
+        assertEquals("attempt 2 failed", twice.message)
+        assertEquals(listOf(1, 2), tried)
+        // A final halt (block screen, Stop) is never retried.
+        tried.clear()
+        val final = assertThrows(Halt::class.java) {
+            withOneRestart({}) { n -> tried += n; throw Halt("Stopped by you", false) }
+        }
+        assertFalse(final.retry)
+        assertEquals(listOf(1), tried)
     }
 }
