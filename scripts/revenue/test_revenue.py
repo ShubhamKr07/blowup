@@ -283,3 +283,40 @@ class Lookup(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+import contextlib
+import lookup as CLI
+
+
+class Command(unittest.TestCase):
+    def run_cli(self, argv, results, write_reply=None):
+        calls = []
+
+        def call(body):
+            calls.append(body)
+            if "found" in body:
+                return write_reply or {"ok": True, "written": [e["brand"] for e in body["found"]], "skipped": []}
+            return {"ok": True, "todo": list(results)}
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = CLI.main(argv, call=call, look=lambda get, b, t: results[b], today=TODAY)
+        return code, calls, out.getvalue()
+
+    def test_writes_found_and_misses_but_not_retries(self):
+        hit = {"brand": "A", "latest": 50.0, "last": None, "fy": 25, "funding": None, "source": "Unconfirmed: Inc42 FY25 u"}
+        miss = {"brand": "B", "latest": None, "source": "Not found: Inc42, Entrackr (2026-12-11)"}
+        code, calls, out = self.run_cli([], {"A": ("found", hit), "B": ("miss", miss), "C": ("retry", "timeout")})
+        self.assertEqual(code, 0)
+        self.assertEqual(calls[1], {"op": "revenue", "found": [hit, miss]})
+        self.assertIn("summary: 1 found, 1 not found, 1 to retry (C)", out)
+
+    def test_dry_run_writes_nothing(self):
+        code, calls, out = self.run_cli(["--dry-run"], {"A": ("retry", "x")})
+        self.assertEqual(len(calls), 1)
+        self.assertIn("dry run: nothing written", out)
+
+    def test_bridge_refusal_is_reported(self):
+        code, calls, out = self.run_cli([], {"A": ("miss", {"brand": "A", "latest": None, "source": "Not found"})},
+                                        write_reply={"ok": False, "error": "headers_mismatch"})
+        self.assertEqual(code, 1)
+        self.assertIn("bridge refused the write", out)
