@@ -42,7 +42,7 @@ A brand that holds no slot in that search still gets a row (0 slots, best rank b
 
 **Brand match:** a Sweep Log slot belongs to the brand when the two names are equal after the sweep's own normalisation (spec 2026-12-07 section 6): lower case, `&` -> `and`, punctuation removed, spaces collapsed. So `Dot & Key`, `dot and key` and `Dot&Key` match. Brands added by part 1 carry the sweep's brand name; a hand-typed Prospects name must otherwise be the Brands tab name.
 
-**Unmatched brands are shown, not hidden:** All Searches column Z `Brand seen in sweeps?` (sweep rows only) is `Y` when the brand holds a slot in any used sweep of its category and region, else `N`. The Leaderboard does not read Z; section 6 adds a check that lists `N` brands, so a misspelt name shows up as a brand never seen rather than silently scoring as absent.
+**Unmatched brands are shown, not hidden:** All Searches column Z `Brand seen in sweeps?` (sweep rows only) is `Y` when the brand holds a slot in any used sweep of its category in any of its regions, else `N`: one verdict per brand, the same on all its rows (owner decision 2026-12-11, after the Codex plan review asked for a per-region verdict: the list is a misspelling check, and a brand missing from one region already shows as low presence there). The Leaderboard does not read Z; section 6 adds a check that lists `N` brands, so a misspelt name shows up as a brand never seen rather than silently scoring as absent.
 
 **Values** (slots 1 to TOPN only):
 
