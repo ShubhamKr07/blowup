@@ -1,5 +1,6 @@
 """Check that every log COUNTIFS/SUMIFS/AVERAGEIFS on a sheet tab carries the
-milestone 2 criteria right after its Platform pair.
+milestone 2 criteria right after its Platform pair (Availability Log and All
+Searches), and that no formula still reads 'Search Log'!.
 
 Usage:
   python3 scripts/sheet/check_criteria.py DUMP.json "Leaderboard" leaderboard
@@ -18,13 +19,13 @@ import sys
 
 PLATFORM = {
     "Availability Log": r"'Availability Log'!\$G:\$G,(?:\"[^\"]*\"|\$?[A-Z]+\$?[0-9]+)",
-    "Search Log": r"'Search Log'!\$G:\$G,(?:\"[^\"]*\"|\$?[A-Z]+\$?[0-9]+)",
+    "All Searches": r"'All Searches'!\$G:\$G,(?:\"[^\"]*\"|\$?[A-Z]+\$?[0-9]+)",
 }
 SUFFIX = {
     "leaderboard": {"Availability Log": ",'Availability Log'!$T:$T,\"Y\"",
-                    "Search Log": ",'Search Log'!$Y:$Y,\"Y\""},
+                    "All Searches": ",'All Searches'!$Y:$Y,\"Y\""},
     "scorecard": {"Availability Log": ",'Availability Log'!$Q:$Q,RUNSEL,'Availability Log'!$T:$T,AVGSEL",
-                  "Search Log": ",'Search Log'!$V:$V,RUNSEL,'Search Log'!$Y:$Y,AVGSEL"},
+                  "All Searches": ",'All Searches'!$V:$V,RUNSEL,'All Searches'!$Y:$Y,AVGSEL"},
 }
 
 
@@ -57,6 +58,8 @@ def bad_cells(formulas, mode):
     """
     out = []
     for addr, f in formulas.items():
+        if "'Search Log'!" in f:
+            out.append((addr, "still reads 'Search Log'! (category searches now come from 'All Searches')"))
         for n, args in enumerate(calls(f), 1):
             for log, pat in PLATFORM.items():
                 if f"'{log}'!" not in args:
@@ -87,18 +90,26 @@ def formulas_of(dump, title):
 
 def selftest():
     ok = "=COUNTIFS('Availability Log'!$C:$C,$B6,'Availability Log'!$G:$G,\"*\",'Availability Log'!$T:$T,\"Y\",'Availability Log'!$I:$I,\"Y\")"
-    missing = "=COUNTIFS('Search Log'!$C:$C,$B6,'Search Log'!$G:$G,\"*\",'Search Log'!$H:$H,\"Generic\")"
+    missing = "=COUNTIFS('All Searches'!$C:$C,$B6,'All Searches'!$G:$G,\"*\",'All Searches'!$H:$H,\"Generic\")"
     doubled = "=COUNTIFS('Availability Log'!$G:$G,$A43,'Availability Log'!$T:$T,\"Y\",'Availability Log'!$T:$T,\"Y\")"
     no_platform = "=COUNTIFS('Availability Log'!$C:$C,$B6,'Availability Log'!$T:$T,\"Y\")"
     bounded = "=COUNTIFS('Availability Log'!$G$2:$G$5000,\"*\",'Availability Log'!$T:$T,\"Y\")"
     half = ok + "+COUNTIFS('Availability Log'!$C:$C,$B6,'Availability Log'!$G:$G,\"*\")"
+    search_ok = "=COUNTIFS('All Searches'!$C:$C,$B6,'All Searches'!$G:$G,\"*\",'All Searches'!$Y:$Y,\"Y\",'All Searches'!$H:$H,\"Generic\")"
+    old_log = "=COUNTIFS('Search Log'!$C:$C,$B6,'Search Log'!$G:$G,\"*\",'Search Log'!$Y:$Y,\"Y\",'Search Log'!$H:$H,\"Generic\")"
+    old_ref = "=IF($B6=\"\",\"\",INDEX('Search Log'!$A:$A,2))"
     res = dict(bad_cells({"A1": ok, "A2": missing, "A3": doubled, "A4": no_platform,
-                          "A5": bounded, "A6": half}, "leaderboard"))
-    assert "A1" not in res, res
-    for a in ("A2", "A3", "A4", "A5", "A6"):
+                          "A5": bounded, "A6": half, "A7": search_ok, "A8": old_log,
+                          "A9": old_ref}, "leaderboard"))
+    for a in ("A1", "A7"):
+        assert a not in res, (a, res)
+    for a in ("A2", "A3", "A4", "A5", "A6", "A8", "A9"):
         assert a in res, (a, res)
-    sc = "=SUMIFS('Search Log'!$R:$R,'Search Log'!$G:$G,$A43,'Search Log'!$V:$V,RUNSEL,'Search Log'!$Y:$Y,AVGSEL)"
+    assert "Search Log" in res["A9"], res["A9"]
+    sc = "=SUMIFS('All Searches'!$R:$R,'All Searches'!$G:$G,$A43,'All Searches'!$V:$V,RUNSEL,'All Searches'!$Y:$Y,AVGSEL)"
     assert bad_cells({"B43": sc}, "scorecard") == []
+    sc_old = sc.replace("All Searches", "Search Log")
+    assert [a for a, _ in bad_cells({"B43": sc_old}, "scorecard")] == ["B43"]
     print("selftest ok")
 
 
