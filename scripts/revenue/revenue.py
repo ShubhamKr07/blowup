@@ -94,7 +94,7 @@ def _decimals(x):
 def _same(a, b):
     """Equal, or one is the other rounded (a headline's 'Rs 515 Cr' for the body's 'Rs 514.8 crore')."""
     d = min(_decimals(a), _decimals(b))
-    return round(a, d) == round(b, d)
+    return abs(a - b) <= 0.5 * 10 ** -d + 1e-9  # not round(): banker's rounding makes 514.5 -> 514
 
 
 def _one(cands):
@@ -174,8 +174,8 @@ def brand_pattern(brand):
 
 
 ENTRACKR_FIGURE = re.compile(
-    r"revenue.{0,120}?Rs\.?\s?" + NUM + r"\s?(?:crore|Cr)\b\s+in\s+FY\s?'?(\d{2,4})"
-    r"(?:.{0,80}?from\s+Rs\.?\s?" + NUM + r"\s?(?:crore|Cr)\b\s+in\s+FY\s?'?(\d{2,4}))?", re.I)
+    r"revenue.{0,120}?Rs\.?\s?" + NUM + r"\s?(?:crore|Cr)\b\s+in\s+FY\s?'?(\d{2,4})(?!-\d)"
+    r"(?:.{0,80}?from\s+Rs\.?\s?" + NUM + r"\s?(?:crore|Cr)\b\s+in\s+FY\s?'?(\d{2,4})(?!-\d))?", re.I)
 
 
 def parse_entrackr(page, brand, today):
@@ -216,11 +216,11 @@ class Fetcher:
         self.opener = opener or urllib.request.build_opener(_NoRedirect)
         self.clock, self.sleep = clock, sleep
         self.robots, self.stopped, self.last = {}, set(), None
-        self.left = MAX_PAGES
+        self.left, self.trail = MAX_PAGES, []
 
     def allow(self, pages):
         """Page requests the next brand may make (robots.txt not counted, redirect hops counted)."""
-        self.left = pages
+        self.left, self.trail = pages, []  # trail: what each address gave, for the MISS line
 
     def _open(self, url):
         if self.last is not None:
@@ -253,13 +253,20 @@ class Fetcher:
             raise Retry("%s refused earlier in this run" % host)
         # ponytail: a used-up page budget reads as no page. The cap is a fixed rule, so a rerun hits it the same way;
         # retrying would loop forever. Only reached when both first slugs 404 (Inc42 2 + Entrackr 2 + articles).
-        if not self._rules(host).can_fetch(AGENT, url) or self.left <= 0:
+        if not self._rules(host).can_fetch(AGENT, url):
+            self.trail.append(url + " disallowed")
+            return None
+        if self.left <= 0:
+            self.trail.append(url + " not read (page budget)")
             return None
         self.left -= 1
         try:
-            return self._open(url)
+            page = self._open(url)
+            self.trail.append(url + " read")
+            return page
         except urllib.error.HTTPError as e:
             if e.code in (404, 410):
+                self.trail.append("%s %d" % (url, e.code))
                 return None
             if e.code in (403, 429):
                 self.stopped.add(host)
@@ -269,6 +276,7 @@ class Fetcher:
                 same = urllib.parse.urlsplit(to)
                 if hops > 0 and to != url and same.scheme == "https" and same.netloc == host:
                     return self.get(to, hops - 1)
+                self.trail.append("%s redirect to %s not followed" % (url, to))
                 return None
             raise Retry("%s HTTP %d" % (url, e.code))
         except (urllib.error.URLError, OSError, http.client.HTTPException) as e:

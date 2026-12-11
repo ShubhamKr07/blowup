@@ -72,7 +72,7 @@ def main(argv, call=None, look=R.lookup, today=None):
             print("FOUND  %s: %s" % (brand, describe(info)))
         else:
             misses += 1
-            print("MISS   %s" % brand)
+            print("MISS   %s: %s" % (brand, "; ".join(fetcher.trail) or "no request"))
     if dry:
         print("dry run: nothing written")
     elif found:

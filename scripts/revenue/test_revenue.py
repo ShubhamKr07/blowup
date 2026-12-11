@@ -107,6 +107,14 @@ class Entrackr(unittest.TestCase):
                     "Glowco's revenue from operations spiked to Rs 514.8 crore in FY25, from Rs 347.4 crore in FY24.")
         self.assertEqual(R.parse_entrackr(p, "Glowco", TODAY), {"fy": 25, "latest": 514.8, "last": 347.4})
 
+    def test_financial_year_range_is_not_read_as_its_first_year(self):
+        p = article("Glowco FY25", "Glowco's revenue rose to Rs 100 crore in FY2024-25 from Rs 80 crore in FY2023-24.")
+        self.assertIsNone(R.parse_entrackr(p, "Glowco", TODAY))
+
+    def test_half_rounds_up_for_agreement(self):
+        p = article("Glowco FY25", "Glowco's revenue was Rs 515 crore in FY25. Glowco's revenue hit Rs 514.5 crore in FY25.")
+        self.assertEqual(R.parse_entrackr(p, "Glowco", TODAY)["latest"], 514.5)
+
     def test_different_precise_figures_conflict(self):
         p = article("Glowco FY25", "Glowco's revenue was Rs 514.8 crore in FY25. Glowco's revenue hit Rs 514.6 crore in FY25.")
         self.assertIsNone(R.parse_entrackr(p, "Glowco", TODAY))
@@ -205,6 +213,17 @@ class Fetching(unittest.TestCase):
         self.assertIsNone(f.get("https://inc42.com/company/a/"))
         self.assertIsNone(f.get("https://inc42.com/company/b/"))
         self.assertEqual(len([u for u, _ in o.seen if u != ROBOTS]), 2)
+
+    def test_trail_says_what_each_address_gave(self):
+        f, o, _ = fetcher({ROBOTS: "", "https://inc42.com/company/a/": 404, "https://inc42.com/company/b/": "B"})
+        f.allow(2)
+        f.get("https://inc42.com/company/a/")
+        f.get("https://inc42.com/company/b/")
+        f.get("https://inc42.com/company/c/")
+        self.assertEqual(f.trail, ["https://inc42.com/company/a/ 404", "https://inc42.com/company/b/ read",
+                                   "https://inc42.com/company/c/ not read (page budget)"])
+        f.allow(1)
+        self.assertEqual(f.trail, [])
 
     def test_page_budget_counts_redirect_hops(self):
         f, o, _ = fetcher({ROBOTS: "", "https://inc42.com/company/a/": (301, "/company/a-co/"),
