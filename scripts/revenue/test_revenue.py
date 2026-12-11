@@ -111,6 +111,11 @@ class Entrackr(unittest.TestCase):
         p = article("Glowco FY25", "Glowco's revenue rose to Rs 100 crore in FY2024-25 from Rs 80 crore in FY2023-24.")
         self.assertIsNone(R.parse_entrackr(p, "Glowco", TODAY))
 
+    def test_short_and_quoted_years_still_read(self):
+        for fy in ("FY25", "FY2025", "FY'25", "FY 25"):
+            p = article("Glowco FY25", "Glowco's revenue rose to Rs 60 crore in %s." % fy)
+            self.assertEqual(R.parse_entrackr(p, "Glowco", TODAY)["fy"], 25, fy)
+
     def test_half_rounds_up_for_agreement(self):
         p = article("Glowco FY25", "Glowco's revenue was Rs 515 crore in FY25. Glowco's revenue hit Rs 514.5 crore in FY25.")
         self.assertEqual(R.parse_entrackr(p, "Glowco", TODAY)["latest"], 514.5)
@@ -214,6 +219,12 @@ class Fetching(unittest.TestCase):
         self.assertIsNone(f.get("https://inc42.com/company/b/"))
         self.assertEqual(len([u for u, _ in o.seen if u != ROBOTS]), 2)
 
+    def test_redirect_to_home_page_is_no_page(self):
+        f, o, _ = fetcher({ROBOTS: "", "https://inc42.com/company/a/": (301, "https://inc42.com/")})
+        self.assertIsNone(f.get("https://inc42.com/company/a/"))
+        self.assertEqual(f.trail, ["https://inc42.com/company/a/ redirect to home page (no page)"])
+        self.assertEqual(len([u for u, _ in o.seen if u != ROBOTS]), 1)
+
     def test_trail_says_what_each_address_gave(self):
         f, o, _ = fetcher({ROBOTS: "", "https://inc42.com/company/a/": 404, "https://inc42.com/company/b/": "B"})
         f.allow(2)
@@ -294,6 +305,18 @@ class Lookup(unittest.TestCase):
                 raise R.Retry("timeout")
             return None
         self.assertEqual(R.lookup(get, "Glowco", TODAY), ("retry", "timeout"))
+
+    def test_home_page_redirect_tries_the_second_spelling(self):
+        o = FakeOpener({"https://inc42.com/robots.txt": "",
+                        "https://inc42.com/company/dot-and-key/": (301, "https://inc42.com/"),
+                        "https://inc42.com/company/dotandkey/": inc42("Dot & Key",
+                            "revenue of ₹60 Cr in FY25, an increase of 20% from FY24 (₹50 Cr)")})
+        c = Clock()
+        f = R.Fetcher(opener=o, clock=c.now, sleep=c.sleep)
+        f.allow(R.MAX_PAGES)
+        kind, e = R.lookup(f.get, "Dot & Key", TODAY)
+        self.assertEqual((kind, e["latest"], e["last"]), ("found", 60.0, 50.0))
+        self.assertIn("https://inc42.com/company/dotandkey/", e["source"])
 
     def test_inc42_unreachable_uses_the_entrackr_figure(self):
         hit = {"https://entrackr.com/tags/glowco": '<a href="/news/glowco-fy25-revenue-500">x</a>',
@@ -378,6 +401,21 @@ class Command(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(calls[1]["found"], [hit])
         self.assertIn("RETRY  B: unexpected ValueError: boom", out.getvalue())
+
+    def test_page_budget_miss_is_marked(self):
+        miss = {"brand": "A", "latest": None, "source": "Not found: Inc42, Entrackr (2026-12-11)"}
+        calls, out = [], io.StringIO()
+
+        def call(body):
+            calls.append(body)
+            return {"ok": True, "written": ["A"], "skipped": []} if "found" in body else {"ok": True, "todo": ["A"]}
+
+        def look(get, b, t):
+            get.__self__.trail.append("https://entrackr.com/news/a-revenue-1 not read (page budget)")
+            return ("miss", dict(miss))
+        with contextlib.redirect_stdout(out):
+            CLI.main([], call=call, look=look, today=TODAY)
+        self.assertEqual(calls[1]["found"][0]["source"], "Not found: Inc42, Entrackr (2026-12-11; page budget)")
 
     def test_bridge_refusal_is_reported(self):
         code, calls, out = self.run_cli([], {"A": ("miss", {"brand": "A", "latest": None, "source": "Not found"})},

@@ -174,8 +174,8 @@ def brand_pattern(brand):
 
 
 ENTRACKR_FIGURE = re.compile(
-    r"revenue.{0,120}?Rs\.?\s?" + NUM + r"\s?(?:crore|Cr)\b\s+in\s+FY\s?'?(\d{2,4})(?!-\d)"
-    r"(?:.{0,80}?from\s+Rs\.?\s?" + NUM + r"\s?(?:crore|Cr)\b\s+in\s+FY\s?'?(\d{2,4})(?!-\d))?", re.I)
+    r"revenue.{0,120}?Rs\.?\s?" + NUM + r"\s?(?:crore|Cr)\b\s+in\s+FY\s?'?(\d{2,4})(?!\d|-\d)"
+    r"(?:.{0,80}?from\s+Rs\.?\s?" + NUM + r"\s?(?:crore|Cr)\b\s+in\s+FY\s?'?(\d{2,4})(?!\d|-\d))?", re.I)
 
 
 def parse_entrackr(page, brand, today):
@@ -251,8 +251,8 @@ class Fetcher:
         host = urllib.parse.urlsplit(url).netloc
         if host in self.stopped:
             raise Retry("%s refused earlier in this run" % host)
-        # ponytail: a used-up page budget reads as no page. The cap is a fixed rule, so a rerun hits it the same way;
-        # retrying would loop forever. Only reached when both first slugs 404 (Inc42 2 + Entrackr 2 + articles).
+        # A used-up page budget reads as no page (a rerun would hit the same cap); lookup.py marks such a miss
+        # 'page budget' in H (owner, 2026-12-11).
         if not self._rules(host).can_fetch(AGENT, url):
             self.trail.append(url + " disallowed")
             return None
@@ -274,6 +274,9 @@ class Fetcher:
             if e.code in (301, 302, 303, 307, 308):
                 to = urllib.parse.urljoin(url, e.headers.get("Location") or "")
                 same = urllib.parse.urlsplit(to)
+                if same.netloc == host and same.path in ("", "/"):  # the site's answer for an unknown company
+                    self.trail.append("%s redirect to home page (no page)" % url)
+                    return None
                 if hops > 0 and to != url and same.scheme == "https" and same.netloc == host:
                     self.trail.append("%s redirect to %s" % (url, to))
                     return self.get(to, hops - 1)

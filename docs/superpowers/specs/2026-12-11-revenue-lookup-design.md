@@ -16,7 +16,7 @@ Only these pages are read, in this order:
 Rules for every request:
 
 - **robots.txt is obeyed.** It is fetched once per site per run by the script itself, with the user agent below (not `RobotFileParser.read()`, which would send Python's default agent), and given to `urllib.robotparser` to decide. A disallowed address is not requested. If robots.txt cannot be read (any answer other than the file, 404 and redirects included), nothing on that site is requested in that run.
-- **Redirects** are not followed automatically. One redirect is followed only if it stays on the same site and robots.txt allows the new address; any other redirect counts as no page.
+- **Redirects** are not followed automatically. One redirect is followed only if it stays on the same site and robots.txt allows the new address; any other redirect counts as no page. A redirect to the site's home page (Inc42's answer for an unknown company) counts as a 404 (owner, 2026-12-11).
 - **Honest user agent** `BlowUpRevenueResearch/0.1`. No browser imitation, no stealth, no rotating agents or addresses, no cookies, no logins.
 - **At least 10 seconds between any two requests,** including robots.txt. At most 5 page requests per brand, redirect hops included.
 - **No search pages.** Inc42 disallows addresses with `?`, Tofler disallows its search pages, so the brand's page is reached only by its slug (section 3).
@@ -27,7 +27,7 @@ Built with Python's standard library only (`urllib.request`, `urllib.robotparser
 
 ## 3. Finding a brand's page
 
-**Slug** from the Prospects Brand: lower case, `&` becomes `and`, every run of other characters that are not letters or digits becomes `-`, trimmed of `-` (`Dot & Key` gives `dot-and-key`, `The Derma Co` gives `the-derma-co`). If that page does not exist (HTTP 404), one second slug is tried: the first without a leading `the-`, or with `-` removed if there was no `the-`.
+**Slug** from the Prospects Brand: lower case, `&` becomes `and`, every run of other characters that are not letters or digits becomes `-`, trimmed of `-` (`Dot & Key` gives `dot-and-key`, `The Derma Co` gives `the-derma-co`). If that page does not exist (HTTP 404, or a redirect to the home page), one second slug is tried: the first without a leading `the-`, or with `-` removed if there was no `the-`.
 
 **Right company check:** a page counts only if its title (the HTML `<title>`, before the first ` — `, ` - ` or ` | `) equals the Brand, compared case-insensitively ignoring `&`/`and` and punctuation. Any other page is a miss. This stops a page for a different company with a similar name from being used. It cannot tell apart two companies with exactly the same name; that rare case is left to the owner's confirmation (section 5), which every figure needs anyway.
 
@@ -68,7 +68,7 @@ What lands on the brand's row:
 
 Growth (F), Meets revenue bar (O), Decision (Q) and Ability to pay (R) are formulas and update by themselves.
 
-**A miss** writes only H: `Not found: Inc42, Entrackr (<date>)`. A miss means every source answered (a page, or HTTP 404) and none gave a valid figure. Since todo lists only rows with H blank, a missed brand is not looked up again until the owner clears H.
+**A miss** writes only H: `Not found: Inc42, Entrackr (<date>)`. A miss means every source answered (a page, or HTTP 404) and none gave a valid figure. If the brand used up its 5 pages before every page was read, H reads `Not found: Inc42, Entrackr (<date>; page budget)` so the owner can tell it apart (owner, 2026-12-11). The command's MISS line lists what each address gave. Since todo lists only rows with H blank, a missed brand is not looked up again until the owner clears H.
 
 **A retryable failure** (network error, timeout, HTTP 5xx, 403/429, robots.txt unreadable) writes nothing for the brand unless a figure was still found: if Inc42 cannot be reached, the Entrackr figure is used and its article is the link in H (owner, 2026-12-11). With no figure, a brand that hit a retryable failure stays in todo and is tried on the next run; it is never marked `Not found`. The command lists these brands separately. The same holds after a found figure: the owner confirms it by deleting `Unconfirmed: ` from H, or corrects D/E and H by hand.
 

@@ -72,6 +72,8 @@ def main(argv, call=None, look=R.lookup, today=None):
             print("FOUND  %s: %s" % (brand, describe(info)))
         else:
             misses += 1
+            if any(t.endswith("(page budget)") for t in fetcher.trail):  # owner, 2026-12-11: tell these apart
+                info["source"] = info["source"][:-1] + "; page budget)"
             print("MISS   %s: %s" % (brand, "; ".join(fetcher.trail) or "no request"))
     if dry:
         print("dry run: nothing written")
