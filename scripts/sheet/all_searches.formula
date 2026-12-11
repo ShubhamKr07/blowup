@@ -32,7 +32,7 @@
  topsp, MAP(gk, LAMBDA(g, XLOOKUP(g&"|1", k&"|"&wslot, wsp, ""))),
  tier, MAP(CHOOSEROWS(wcat, gr), kw, LAMBDA(c, x, IFERROR(INDEX(FILTER(Keywords!F4:F, Keywords!A4:A=c, Keywords!B4:B=x, Keywords!C4:C="Generic", Keywords!D4:D=""),1), ""))),
  wt, MAP(tier, LAMBDA(t, IF(t="High", KW_HIGH, IF(t="Low", KW_LOW, KW_MED)))),
- avg, MAP(reg, kw, rid, LAMBDA(r, x, id, IF(DATEVALUE(LEFT(id,10)) >= IFERROR(MAX(FILTER(Runs!H2:H, Runs!I2:I="Complete", Runs!C2:C=r, Runs!B2:B="Sweep: "&x)), 0) - WINDOW, "Y", "N"))),
+ avg, MAP(reg, kw, rid, LAMBDA(r, x, id, IF(DATEVALUE(LEFT(id,10)) >= IFERROR(MAX(FILTER(Runs!H2:H, ISNUMBER(MATCH(Runs!A2:A, ok, 0)), Runs!C2:C=r, Runs!B2:B="Sweep: "&x)), 0) - WINDOW, "Y", "N"))),
  hit, (org+spn)>0,
  seen, MAP(pr, LAMBDA(p, IF(SUM((pr=p)*hit)>0, "Y", "N"))),
  sw, HSTACK(CHOOSEROWS(wts, gr), IF(gr,"Sweep"), CHOOSEROWS(pa, pr), reg, CHOOSEROWS(wcity, gr), pin, pl, IF(gr,"Generic"), kw, best, org, spn, tot, top, topsp, IF(gr,""), tier, wt, org*wt, spn*wt, tot*wt, rid, rid&"|"&pl&"|"&pin&"|"&kw&"|"&CHOOSEROWS(pa, pr), IF(gr,"Complete"), avg, seen),

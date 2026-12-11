@@ -72,7 +72,7 @@ Slots are counted the way the sweep records them: an ad and an organic card of t
 
 ## 4. Window (In average)
 
-A sweep row's In average is `Y` when its run date (`DATEVALUE(LEFT(Run ID,10))`) is on or after anchor − `WINDOW`, where anchor = the latest Run date (Runs H) among Runs rows with derived Status (I) `Complete`, Region (C) = the row's Region and Prospects (B) = `Sweep: <keyword>`. Otherwise `N`.
+A sweep row's In average is `Y` when its run date (`DATEVALUE(LEFT(Run ID,10))`) is on or after anchor − `WINDOW`, where anchor = the latest Run date (Runs H) among the complete sweep runs used in section 3 (so a sweep with a failed PIN never moves the window; owner decision 2026-12-11 after the final review), with Region (C) = the row's Region and Prospects (B) = `Sweep: <keyword>`. Otherwise `N`.
 
 So each keyword in each region averages the Complete sweeps in the `WINDOW` days ending at its latest Complete sweep; a keyword not swept lately keeps its last average, as audits do. Audit rows keep Search Log's own In average.
 
@@ -101,6 +101,7 @@ The averages therefore pool keywords of different ages: a keyword last swept mon
 - A sweep run that is not Complete gives no rows; when Runs later shows it Complete, its rows appear.
 - **Formula failure is visible:** if the All Searches formula returns an error, the Leaderboard and Scorecard search columns would read nothing. Start Here gets a health cell `All Searches` showing `OK`, or `Error: All Searches` when 'All Searches'!A1 or A2 is an error, and the Leaderboard title row shows the same text when not OK.
 - **Size:** the sweep block is bounded to Sweep Log rows 2 to 20,000 and Prospects rows 6 to 1,000. The plan prototypes the formula on the live sheet and times a recalculation with a scratch copy holding 10x today's sweep rows before rollout.
+- Owner decision (2026-12-11, final review): no warning for Sweep Log past row 20,001 and no timing beyond 800 rows for now (about 330 six-PIN sweeps fill the bound); revisit as Sweep Log nears 20,000 rows.
 - ponytail: one formula rebuilds every sweep row on each change. If the timed recalculation exceeds 10 s, or All Searches gets slow later, move the sweep block to a bridge-written tab refreshed after each sweep.
 
 ## 8. Testing
