@@ -71,8 +71,44 @@ var LIB_READ_TABS = {
   "Brands": {
     headerRow: 1, lastCol: "C",
     headers: ["Alias", "Brand", "Category"]
+  },
+  // Written by the bridge's sweep-to-Prospects refresh (sweep-to-prospects spec 4); hidden. Checked by the refresh only.
+  "Sweep Brands": {
+    headerRow: 1, lastCol: "H",
+    headers: ["Brand", "Region", "Track (auto)", "Regularity", "Keywords", "Coverage", "Strong PINs", "Updated"]
   }
 };
+
+var LIB_SWEEP_BRANDS_HEADERS = LIB_READ_TABS["Sweep Brands"].headers;
+// Prospects AR-AU (row 4). Not part of LIB_READ_TABS["Prospects"], so appends never depend on them.
+var LIB_PROSPECT_SWEEP_HEADERS = ["Track (auto)", "Track override", "Regularity", "Sweep keywords"];
+
+// Named settings on Start Here and their cells. WINDOW and DAILY_CAP need only be positive (today's rule).
+var LIB_SETTINGS = [["WINDOW", "B61"], ["DAILY_CAP", "B62"], ["TOPN", "B31"], ["UD_MAX_COVER", "B65"],
+  ["UD_MIN_PINS", "B66"], ["UD_TOP_SLOT", "B67"], ["REG_WINDOW", "B68"], ["REG_MIN_RUNS", "B69"], ["EST_MIN_RUNS", "B70"]];
+var LIB_BASE_SETTINGS = ["WINDOW", "DAILY_CAP", "TOPN"];
+var LIB_WHOLE_SETTINGS = ["TOPN", "UD_MIN_PINS", "UD_TOP_SLOT", "REG_WINDOW", "REG_MIN_RUNS", "EST_MIN_RUNS"];
+
+function settingsProblems(v, names) {
+  var out = [];
+  names.forEach(function (n) {
+    var x = v[n];
+    if (!(typeof x === "number" && x > 0)) out.push(n + " must be a positive number");
+    else if (LIB_WHOLE_SETTINGS.indexOf(n) >= 0 && !Number.isInteger(x)) out.push(n + " must be a whole number");
+  });
+  if (names.indexOf("UD_MAX_COVER") >= 0 && typeof v.UD_MAX_COVER === "number" && v.UD_MAX_COVER > 1) {
+    out.push("UD_MAX_COVER must be at most 100%");
+  }
+  if (names.indexOf("UD_TOP_SLOT") >= 0 && typeof v.UD_TOP_SLOT === "number" && typeof v.TOPN === "number" &&
+      v.UD_TOP_SLOT > v.TOPN) out.push("UD_TOP_SLOT must not exceed TOPN");
+  return out;
+}
+
+// A Runs row (as the app sends it) that closes a complete sweep: the bridge refreshes Prospects after it.
+function isCompleteSweepRun(r) {
+  var planned = Number(r[3]);
+  return String(r[1]).indexOf("Sweep: ") === 0 && planned > 0 && Number(r[4]) === planned && Number(r[5]) === 0;
+}
 
 function colLetter(i) {
   var s = "";
@@ -396,10 +432,237 @@ function countLogs(rowsByTab, today) {
   return { todayCounts: todayCounts, runLogCounts: runLogCounts };
 }
 
+// ---- Sweep to Prospects (docs/superpowers/specs/2026-12-11-sweep-to-prospects-design.md) ----
+
+var LIB_TRACKS = ["Hero SKU", "Scale", "Watch"]; // precedence, highest first
+var LIB_MARKERS = ["(unmapped)", "(ambiguous)", "(check)"];
+
+// A brand that can be classified: on Brands and never a marker (even if someone lists a marker on Brands).
+function isRealBrand(known, b) { return !!known[b] && LIB_MARKERS.indexOf(b) < 0; }
+var LIB_REG_LABELS = ["Regular: same keyword", "Regular: across keywords", "Not picked up regularly"];
+
+function uniq(xs) {
+  var seen = {}, out = [];
+  xs.forEach(function (x) { if (!seen[x]) { seen[x] = true; out.push(x); } });
+  return out;
+}
+
+function maxOf(xs) { return xs.reduce(function (a, b) { return b > a ? b : a; }, -Infinity); }
+
+function dayNum(runId) {
+  var m = LIB_RUN_ID_RE.exec(runId);
+  return Date.UTC(+m[1], +m[2] - 1, +m[3]) / 86400000;
+}
+
+function readKey(x) { return x.run + "|" + x.pin; }
+
+// Regularity level (index into LIB_REG_LABELS) of brand b for keyword kw, over the region's REG_WINDOW rows.
+function regularityLevel(reg, b, kw, kwCat, s) {
+  function regularPins(rows) {
+    var runsAt = {};
+    rows.forEach(function (x) {
+      if (x.brand === b && x.slot <= s.topSlot) (runsAt[x.pin] = runsAt[x.pin] || {})[x.run] = true;
+    });
+    return Object.keys(runsAt).filter(function (p) { return Object.keys(runsAt[p]).length >= s.regMinRuns; }).length;
+  }
+  if (regularPins(reg.filter(function (x) { return x.kw === kw; })) >= s.minPins) return 0;
+  if (regularPins(reg.filter(function (x) { return x.cat === kwCat; })) >= s.minPins) return 1;
+  return 2;
+}
+
+function classifySweeps(sweepRows, runs, brands, s) {
+  var good = {}, known = {}, rows = [], out = [];
+  runs.forEach(function (r) { if (isCompleteSweepRun(r) && r[8] === "Complete") good[r[0]] = true; });
+  brands.forEach(function (b) { if (b[1]) known[b[1]] = true; });
+  sweepRows.forEach(function (r) {
+    if (!good[r[21]] || r[18] !== "Complete" || !isRunId(r[21])) return;
+    rows.push({ kw: r[2], region: r[3], pin: String(r[5]), cat: r[7], slot: Number(r[9]), product: String(r[10]),
+      size: String(r[11]), price: r[12] === "" ? NaN : Number(String(r[12]).replace(/[^\d.]/g, "")), ad: r[14] === "Y", brand: String(r[16]),
+      run: r[21], day: dayNum(r[21]) });
+  });
+  uniq(rows.map(function (x) { return x.region; })).sort().forEach(function (region) {
+    var rr = rows.filter(function (x) { return x.region === region; });
+    var latest = maxOf(rr.map(function (x) { return x.day; }));
+    var updated = rr.map(function (x) { return x.run; }).sort().pop();
+    var reg = rr.filter(function (x) { return x.day > latest - s.regWindow; });
+    var perBrand = {};
+    uniq(rr.map(function (x) { return x.kw; })).sort().forEach(function (kw) {
+      var kr = rr.filter(function (x) { return x.kw === kw; });
+      var kLatest = maxOf(kr.map(function (x) { return x.day; }));
+      var win = kr.filter(function (x) { return x.day > kLatest - s.window; });
+      var reads = uniq(win.map(readKey)).length;
+      var runsN = uniq(win.map(function (x) { return x.run; })).length;
+      uniq(win.map(function (x) { return x.brand; })).forEach(function (b) {
+        if (!isRealBrand(known, b)) return;
+        var mine = win.filter(function (x) { return x.brand === b; });
+        var coverage = uniq(mine.map(readKey)).length / reads;
+        var strong = uniq(mine.filter(function (x) { return x.slot <= s.topSlot; }).map(function (x) { return x.pin; }));
+        var level = regularityLevel(reg, b, kw, kr[0].cat, s);
+        var track = coverage > s.maxCover ? (runsN >= s.estMinRuns ? "Hero SKU" : "Watch")
+          : strong.length >= s.minPins ? (level < 2 ? "Scale" : "Watch") : null;
+        if (track) (perBrand[b] = perBrand[b] || []).push({ kw: kw, track: track, level: level, coverage: coverage,
+          strong: strong, rows: win });
+      });
+    });
+    Object.keys(perBrand).sort().forEach(function (b) {
+      var es = perBrand[b];
+      var track = LIB_TRACKS.filter(function (t) { return es.some(function (e) { return e.track === t; }); })[0];
+      var top = es.filter(function (e) { return e.track === track; });
+      out.push({ brand: b, region: region, track: track,
+        regularity: LIB_REG_LABELS[Math.min.apply(null, es.map(function (e) { return e.level; }))],
+        keywords: top.map(function (e) { return e.kw; }),
+        coverage: maxOf(top.map(function (e) { return e.coverage; })),
+        strongPins: uniq([].concat.apply([], top.map(function (e) { return e.strong; }))).length,
+        updated: updated,
+        rows: [].concat.apply([], top.map(function (e) { return e.rows; })) });
+    });
+  });
+  return out;
+}
+
+function sweepBrandRows(entries) {
+  return entries.map(function (e) {
+    return [e.brand, e.region, e.track, e.regularity, e.keywords.join("; "), e.coverage, e.strongPins, e.updated];
+  });
+}
+
+function median(xs) {
+  xs = xs.filter(function (x) { return isFinite(x); }).sort(function (a, b) { return a - b; });
+  if (!xs.length) return NaN;
+  var m = Math.floor(xs.length / 2);
+  return xs.length % 2 ? xs[m] : (xs[m - 1] + xs[m]) / 2;
+}
+
+function byCountThenName(a, b) { return b.n - a.n || (a.k < b.k ? -1 : a.k > b.k ? 1 : 0); }
+
+// Hero SKUs, competitors and the sponsored flag for an entry, from the reads that gave its track.
+function prefill(e, brands) {
+  var known = {};
+  brands.forEach(function (b) { if (b[1]) known[b[1]] = true; });
+  var own = e.rows.filter(function (x) { return x.brand === e.brand; });
+  var ownReads = {}, sku = {};
+  own.forEach(function (x) {
+    ownReads[readKey(x)] = true;
+    var name = (x.product + " " + x.size).trim();
+    var s = sku[name] = sku[name] || { reads: {}, slots: [] };
+    s.reads[readKey(x)] = true;
+    s.slots.push(x.slot);
+  });
+  var hero = Object.keys(sku).map(function (k) {
+    var s = sku[k];
+    return { k: k, n: Object.keys(s.reads).length, avg: s.slots.reduce(function (a, b) { return a + b; }, 0) / s.slots.length };
+  }).sort(function (a, b) { return b.n - a.n || a.avg - b.avg || (a.k < b.k ? -1 : a.k > b.k ? 1 : 0); })
+    .slice(0, 5).map(function (h) { return h.k; });
+  var mine = median(own.map(function (x) { return x.price; }));
+  var shared = {}, prices = {};
+  e.rows.forEach(function (x) {
+    if (x.brand === e.brand || !isRealBrand(known, x.brand)) return;
+    (prices[x.brand] = prices[x.brand] || []).push(x.price);
+    if (ownReads[readKey(x)]) (shared[x.brand] = shared[x.brand] || {})[readKey(x)] = true;
+  });
+  // ponytail: price per pack, not per ml or gram (spec 7); upgrade when pack sizes are parsed.
+  var competitors = Object.keys(shared).filter(function (b) {
+    var m = median(prices[b]);
+    return !isFinite(mine) || (isFinite(m) && m >= 0.5 * mine && m <= 1.5 * mine);
+  }).map(function (b) { return { k: b, n: Object.keys(shared[b]).length }; }).sort(byCountThenName)
+    .slice(0, 3).map(function (c) { return c.k; });
+  return { hero: hero, competitors: competitors, sponsored: own.some(function (x) { return x.ad; }) ? "Y" : "N" };
+}
+
+var LIB_P = { brand: 0, category: 1, regions: 2, onBlinkit: 8, sponsored: 11, status: 18, comp: 19, hero: 22,
+  track: 43, regularity: 45, keywords: 46 };
+
+function splitRegions(s) { return String(s).split(";").map(function (x) { return x.trim(); }).filter(Boolean); }
+
+function planProspects(prospectRows, entries, brands) {
+  var category = {};
+  brands.forEach(function (b) { if (b[1]) category[b[1]] = b[2]; });
+  // One record per brand (all regions) that qualifies: Scale or Hero SKU.
+  var q = {};
+  entries.forEach(function (e) {
+    if (e.track === "Watch") return;
+    var key = e.brand.trim().toLowerCase(), r = q[key];
+    if (!r) r = q[key] = { brand: e.brand, regions: [], keywords: [], best: e, regularity: e.regularity };
+    if (r.regions.indexOf(e.region) < 0) r.regions.push(e.region);
+    e.keywords.forEach(function (k) { if (r.keywords.indexOf(k) < 0) r.keywords.push(k); });
+    var rank = LIB_TRACKS.indexOf(e.track), bestRank = LIB_TRACKS.indexOf(r.best.track);
+    if (rank < bestRank || (rank === bestRank && e.coverage > r.best.coverage)) r.best = e;
+    if (LIB_REG_LABELS.indexOf(e.regularity) < LIB_REG_LABELS.indexOf(r.regularity)) r.regularity = e.regularity;
+  });
+  Object.keys(q).forEach(function (k) { q[k].keywords.sort(); });
+
+  var updates = [], seen = {};
+  prospectRows.forEach(function (row, i) {
+    var name = String(row[0]).trim();
+    if (!name) return;
+    var key = name.toLowerCase();
+    seen[key] = true;
+    if (i === 0 || name.indexOf("Test:") === 0) return; // sheet row 5 is the example
+    var sheetRow = 5 + i, r = q[key];
+    function set(idx, v) { if (String(row[idx]) !== String(v)) updates.push({ row: sheetRow, col: colLetter(idx), value: v }); }
+    function fill(idx, v) { if (row[idx] === "" && v !== "") updates.push({ row: sheetRow, col: colLetter(idx), value: v }); }
+    set(LIB_P.track, r ? r.best.track : "");
+    set(LIB_P.regularity, r ? r.regularity : "");
+    set(LIB_P.keywords, r ? r.keywords.join("; ") : "");
+    if (!r) return;
+    var regions = splitRegions(row[LIB_P.regions]);
+    var extra = r.regions.filter(function (x) { return regions.indexOf(x) < 0; });
+    if (extra.length) set(LIB_P.regions, regions.concat(extra).join("; "));
+    var p = prefill(r.best, brands);
+    fill(LIB_P.category, category[r.brand] || "");
+    fill(LIB_P.onBlinkit, "Y");
+    fill(LIB_P.sponsored, p.sponsored);
+    // Competitors and hero SKUs are filled only when the whole group is blank, so a typed list is never mixed.
+    if ([0, 1, 2].every(function (j) { return row[LIB_P.comp + j] === ""; })) {
+      p.competitors.forEach(function (v, j) { fill(LIB_P.comp + j, v); });
+    }
+    if ([0, 1, 2, 3, 4].every(function (j) { return row[LIB_P.hero + j] === ""; })) {
+      p.hero.forEach(function (v, j) { fill(LIB_P.hero + j, v); });
+    }
+  });
+
+  var appends = [], added = [];
+  Object.keys(q).sort().forEach(function (key) {
+    if (seen[key]) return;
+    var r = q[key], p = prefill(r.best, brands), out = [];
+    for (var j = 0; j < 47; j++) out.push("");
+    out[LIB_P.brand] = r.brand;
+    out[LIB_P.category] = category[r.brand] || "";
+    out[LIB_P.regions] = r.regions.join("; ");
+    out[LIB_P.onBlinkit] = "Y";
+    out[LIB_P.sponsored] = p.sponsored;
+    out[LIB_P.status] = "Added from sweep";
+    p.competitors.forEach(function (v, j) { out[LIB_P.comp + j] = v; });
+    p.hero.forEach(function (v, j) { out[LIB_P.hero + j] = v; });
+    out[LIB_P.track] = r.best.track;
+    out[LIB_P.regularity] = r.regularity;
+    out[LIB_P.keywords] = r.keywords.join("; ");
+    appends.push(out);
+    added.push(r.brand);
+  });
+  return { updates: updates, appends: appends, added: added };
+}
+
+var LIB_PROSPECT_WRITE_RANGES = [["A", "C"], ["I", "I"], ["L", "L"], ["S", "AA"], ["AR", "AU"]];
+
+function prospectRanges(startRow, rows) {
+  var endRow = startRow + rows.length - 1;
+  return LIB_PROSPECT_WRITE_RANGES.map(function (rg) {
+    var a = colIndex(rg[0]), b = colIndex(rg[1]);
+    return { range: "'Prospects'!" + rg[0] + startRow + ":" + rg[1] + endRow,
+      values: rows.map(function (r) { return r.slice(a, b + 1); }) };
+  });
+}
+
 if (typeof module !== "undefined") {
   module.exports = { LIB_TABS: LIB_TABS, LIB_READ_TABS: LIB_READ_TABS, LIB_LOG_TABS: LIB_LOG_TABS,
     compareHeaders: compareHeaders, isRunId: isRunId, colLetter: colLetter, colIndex: colIndex,
     buildContext: buildContext, validateRow: validateRow,
     planAppend: planAppend, toRanges: toRanges, lastFilledRow: lastFilledRow, allEmpty: allEmpty,
-    countLogs: countLogs };
+    countLogs: countLogs,
+    LIB_SETTINGS: LIB_SETTINGS, LIB_BASE_SETTINGS: LIB_BASE_SETTINGS, settingsProblems: settingsProblems,
+    LIB_SWEEP_BRANDS_HEADERS: LIB_SWEEP_BRANDS_HEADERS, LIB_PROSPECT_SWEEP_HEADERS: LIB_PROSPECT_SWEEP_HEADERS,
+    isCompleteSweepRun: isCompleteSweepRun,
+    classifySweeps: classifySweeps, sweepBrandRows: sweepBrandRows, LIB_REG_LABELS: LIB_REG_LABELS, LIB_TRACKS: LIB_TRACKS,
+    prefill: prefill, planProspects: planProspects, prospectRanges: prospectRanges };
 }

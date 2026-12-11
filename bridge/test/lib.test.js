@@ -375,3 +375,233 @@ test("sweep end to end: append, retry skips by key, daily limit counts sweep row
   r = plan({ tab: "Runs", rows: [sweepRun()], runLogCounts: {} });
   assert.equal(r.error, "incomplete_run");
 });
+
+test("sweep columns AR-AU and Sweep Brands are known to the refresh only", () => {
+  assert.equal(L.LIB_READ_TABS["Prospects"].headers.length, 43); // appends and setup still check A-AQ only
+  assert.deepEqual(L.LIB_PROSPECT_SWEEP_HEADERS, ["Track (auto)", "Track override", "Regularity", "Sweep keywords"]);
+  assert.deepEqual(L.LIB_READ_TABS["Sweep Brands"], { headerRow: 1, lastCol: "H",
+    headers: ["Brand", "Region", "Track (auto)", "Regularity", "Keywords", "Coverage", "Strong PINs", "Updated"] });
+});
+
+const GOOD_SETTINGS = { WINDOW: 30, DAILY_CAP: 100, TOPN: 10, UD_MAX_COVER: 0.5, UD_MIN_PINS: 2, UD_TOP_SLOT: 5,
+  REG_WINDOW: 60, REG_MIN_RUNS: 5, EST_MIN_RUNS: 2 };
+const ALL_NAMES = Object.keys(GOOD_SETTINGS);
+
+test("settingsProblems: defaults pass; each rule reports its setting; base check ignores sweep settings", () => {
+  assert.deepEqual(L.settingsProblems(GOOD_SETTINGS, ALL_NAMES), []);
+  assert.deepEqual(L.LIB_SETTINGS.map((s) => s[0]), ALL_NAMES);
+  assert.deepEqual(L.LIB_BASE_SETTINGS, ["WINDOW", "DAILY_CAP", "TOPN"]);
+  assert.deepEqual(L.LIB_SETTINGS.find((s) => s[0] === "UD_MAX_COVER"), ["UD_MAX_COVER", "B65"]);
+  assert.deepEqual(L.LIB_SETTINGS.find((s) => s[0] === "EST_MIN_RUNS"), ["EST_MIN_RUNS", "B70"]);
+  const bad = (o) => L.settingsProblems(Object.assign({}, GOOD_SETTINGS, o), ALL_NAMES);
+  assert.deepEqual(bad({ REG_WINDOW: "" }), ["REG_WINDOW must be a positive number"]);
+  assert.deepEqual(bad({ UD_MIN_PINS: 0 }), ["UD_MIN_PINS must be a positive number"]);
+  assert.deepEqual(bad({ UD_TOP_SLOT: 2.5 }), ["UD_TOP_SLOT must be a whole number"]);
+  assert.deepEqual(bad({ TOPN: 10.5 }), ["TOPN must be a whole number"]);
+  assert.deepEqual(bad({ UD_MAX_COVER: 1.2 }), ["UD_MAX_COVER must be at most 100%"]);
+  assert.deepEqual(bad({ UD_TOP_SLOT: 11 }), ["UD_TOP_SLOT must not exceed TOPN"]);
+  assert.deepEqual(bad({ WINDOW: 30.5 }), []); // WINDOW and DAILY_CAP keep today's rule: positive only
+  assert.deepEqual(L.settingsProblems({ WINDOW: 30, DAILY_CAP: 100, TOPN: 10 }, L.LIB_BASE_SETTINGS), []);
+});
+
+test("isCompleteSweepRun: only a sweep run with Done = Planned and no failures", () => {
+  assert.equal(L.isCompleteSweepRun(["2026-12-11 14:56", "Sweep: sunscreen", "Delhi NCR", 6, 6, 0, "Complete"]), true);
+  assert.equal(L.isCompleteSweepRun(["2026-12-11 14:56", "Sweep: sunscreen", "Delhi NCR", 6, 5, 1, "Complete"]), false);
+  assert.equal(L.isCompleteSweepRun(["2026-12-11 14:56", "Sweep: sunscreen", "Delhi NCR", 0, 0, 0, "Complete"]), false);
+  assert.equal(L.isCompleteSweepRun(["2026-12-11 14:56", "Test: Fixture Co (fictional)", "Delhi NCR", 6, 6, 0, "Complete"]), false);
+});
+
+// ---- Sweep to Prospects (docs/superpowers/specs/2026-12-11-sweep-to-prospects-design.md). PINs 99999x are fictional.
+const CAT = "Beauty & personal care";
+const S = { window: 30, regWindow: 60, maxCover: 0.5, minPins: 2, topSlot: 5, regMinRuns: 5, estMinRuns: 2 };
+const BRANDS = [["dot & key", "Dot & Key", CAT], ["hyphen", "Hyphen", CAT], ["wishcare", "WishCare", CAT],
+  ["pilgrim", "Pilgrim", CAT], ["plum", "Plum", CAT]];
+const PINS = ["999991", "999992", "999993", "999994"];
+function sw(o) {
+  const r = Array(23).fill("");
+  r[1] = "App"; r[2] = o.kw || "sunscreen"; r[3] = o.region || "Delhi NCR"; r[5] = o.pin; r[6] = "Blinkit"; r[7] = CAT;
+  r[9] = String(o.slot); r[10] = o.product || o.brand + " Sunscreen"; r[11] = o.size === undefined ? "50 g" : o.size;
+  r[12] = o.price === undefined ? "300" : String(o.price); r[13] = r[12]; r[14] = o.ad ? "Y" : "N"; r[15] = "Y";
+  r[16] = o.brand; r[18] = o.read || "Complete"; r[21] = o.run; r[22] = [o.run, "Blinkit", o.pin, o.slot].join("|");
+  return r;
+}
+// One read: brands in slot order at one PIN of one run.
+function read(run, pin, brands, kw) { return brands.map((b, i) => sw({ run, pin, slot: i + 1, brand: b, kw })); }
+function sweepRunRow(id, planned, o = {}) {
+  return [id, "Sweep: " + (o.kw || "sunscreen"), "Delhi NCR", String(planned), String(o.done === undefined ? planned : o.done),
+    String(o.failed || 0), "Complete", "", o.status || "Complete"];
+}
+const day = (d) => `2026-${d} 10:00`;
+const pick = (entries, b) => entries.find((e) => e.brand === b);
+
+test("classify: Established needs coverage over the cap and EST_MIN_RUNS runs; underdog needs strong PINs", () => {
+  // Two runs x 4 PINs = 8 reads. Dot & Key everywhere at slot 1; Hyphen at slot 2 on two PINs (4/8 = 50%);
+  // WishCare once at slot 7 (no strong PIN); Pilgrim at slot 3 on one PIN only (1 strong PIN).
+  const rows = [];
+  for (const run of [day("12-01"), day("12-11")]) {
+    PINS.forEach((pin, i) => rows.push(...read(run, pin, ["Dot & Key", i < 2 ? "Hyphen" : "Plum", i === 0 ? "Pilgrim" : "Plum"])));
+  }
+  rows.push(sw({ run: day("12-11"), pin: PINS[0], slot: 7, brand: "WishCare" }));
+  const e = L.classifySweeps(rows, [sweepRunRow(day("12-01"), 4), sweepRunRow(day("12-11"), 4)], BRANDS, S);
+  assert.equal(pick(e, "Dot & Key").track, "Hero SKU");
+  assert.equal(pick(e, "Dot & Key").coverage, 1);
+  assert.equal(pick(e, "Hyphen").track, "Watch"); // 50% is an underdog, but 2 runs are not regular
+  assert.equal(pick(e, "Hyphen").regularity, "Not picked up regularly");
+  assert.equal(pick(e, "Hyphen").coverage, 0.5);
+  assert.equal(pick(e, "Hyphen").strongPins, 2);
+  assert.equal(pick(e, "WishCare"), undefined);
+  assert.equal(pick(e, "Pilgrim"), undefined); // strong at UD_MIN_PINS - 1 PINs
+  assert.equal(pick(e, "Dot & Key").updated, day("12-11"));
+
+  const one = L.classifySweeps(rows.filter((r) => r[21] === day("12-11")), [sweepRunRow(day("12-11"), 4)], BRANDS, S);
+  assert.equal(pick(one, "Dot & Key").track, "Watch"); // one run over the cap is not yet Established
+});
+
+test("classify: incomplete runs, Partial rows, marker and unknown brands are ignored", () => {
+  const rows = [...read(day("12-01"), PINS[0], ["Dot & Key"]), ...read(day("12-11"), PINS[0], ["Dot & Key"]),
+    ...read(day("12-12"), PINS[0], ["Hyphen"]), ...read(day("12-13"), PINS[0], ["Hyphen"]),
+    sw({ run: day("12-11"), pin: PINS[1], slot: 1, brand: "Pilgrim", read: "Partial" }),
+    sw({ run: day("12-01"), pin: PINS[0], slot: 2, brand: "(unmapped)" }),
+    sw({ run: day("12-11"), pin: PINS[0], slot: 2, brand: "(unmapped)" }),
+    sw({ run: day("12-11"), pin: PINS[0], slot: 3, brand: "Nobody Co" })];
+  const runs = [sweepRunRow(day("12-01"), 1), sweepRunRow(day("12-11"), 1), sweepRunRow(day("12-12"), 2, { done: 1, failed: 1 }),
+    sweepRunRow(day("12-13"), 1, { status: "Partial" })];
+  // A marker is ignored even when someone lists it on Brands (it is in every read here: 100% coverage, 2 runs).
+  const e = L.classifySweeps(rows, runs, BRANDS.concat([["(unmapped)", "(unmapped)", CAT]]), S);
+  assert.deepEqual(e.map((x) => x.brand), ["Dot & Key"]);
+  assert.equal(e[0].coverage, 1); // the Partial Pilgrim read at another PIN does not count as a read
+});
+
+// Hyphen strong (slot 1) at PINs 1-2 and absent at PINs 3-4 in each run: coverage 50%, 2 strong PINs.
+function underdogRuns(dates, kw) {
+  return dates.flatMap((d) => PINS.flatMap((pin, i) => read(day(d), pin, i < 2 ? ["Hyphen"] : ["Plum"], kw)));
+}
+
+test("classify: regularity level 1, level 2, neither, and the REG_WINDOW cut-off", () => {
+  const five = ["10-15", "10-25", "11-04", "11-14", "11-24"];
+  let rows = underdogRuns(five, "sunscreen");
+  let runs = five.map((d) => sweepRunRow(day(d), 4));
+  let h = pick(L.classifySweeps(rows, runs, BRANDS, S), "Hyphen");
+  assert.equal(h.track, "Scale");
+  assert.equal(h.regularity, "Regular: same keyword");
+
+  rows = underdogRuns(five.slice(0, 3), "sunscreen").concat(underdogRuns(five.slice(3), "face wash"));
+  runs = five.slice(0, 3).map((d) => sweepRunRow(day(d), 4)).concat(five.slice(3).map((d) => sweepRunRow(day(d), 4, { kw: "face wash" })));
+  h = L.classifySweeps(rows, runs, BRANDS, S).filter((x) => x.brand === "Hyphen");
+  assert.deepEqual(h.map((x) => [x.track, x.regularity]), [["Scale", "Regular: across keywords"]]);
+  assert.deepEqual(h[0].keywords, ["face wash", "sunscreen"]);
+
+  rows = underdogRuns(five.slice(1), "sunscreen");
+  runs = five.slice(1).map((d) => sweepRunRow(day(d), 4));
+  assert.equal(pick(L.classifySweeps(rows, runs, BRANDS, S), "Hyphen").track, "Watch"); // 4 runs
+
+  const late = ["09-20", "10-25", "11-04", "11-14", "11-24"]; // 09-20 is 65 days before 11-24
+  rows = underdogRuns(late, "sunscreen");
+  runs = late.map((d) => sweepRunRow(day(d), 4));
+  assert.equal(pick(L.classifySweeps(rows, runs, BRANDS, S), "Hyphen").regularity, "Not picked up regularly");
+});
+
+test("classify: Established under one keyword wins over Scale under another", () => {
+  const five = ["10-15", "10-25", "11-04", "11-14", "11-24"];
+  const rows = underdogRuns(five, "sunscreen")
+    .concat(["11-20", "11-25"].flatMap((d) => PINS.flatMap((pin) => read(day(d), pin, ["Hyphen"], "face wash"))));
+  const runs = five.map((d) => sweepRunRow(day(d), 4)).concat(["11-20", "11-25"].map((d) => sweepRunRow(day(d), 4, { kw: "face wash" })));
+  const h = L.classifySweeps(rows, runs, BRANDS, S).filter((x) => x.brand === "Hyphen");
+  assert.equal(h.length, 1);
+  assert.equal(h[0].track, "Hero SKU");
+  assert.deepEqual(h[0].keywords, ["face wash"]);
+  assert.equal(h[0].regularity, "Regular: same keyword"); // best level under any keyword
+  assert.deepEqual(L.sweepBrandRows(h), [["Hyphen", "Delhi NCR", "Hero SKU", "Regular: same keyword", "face wash", 1, 4,
+    day("11-25")]]);
+});
+
+// Prospects display row (A-AU, 47 cells) with the given cells set by column letter.
+function prow(cells) {
+  const r = Array(47).fill("");
+  Object.entries(cells).forEach(([col, v]) => { r[L.colIndex(col)] = v; });
+  return r;
+}
+function applyPlan(rows, plan) {
+  const out = rows.map((r) => r.slice());
+  plan.updates.forEach((u) => { out[u.row - 5][L.colIndex(u.col)] = String(u.value); });
+  return out.concat(plan.appends.map((r) => r.map(String)));
+}
+function entry(o) {
+  return Object.assign({ region: "Delhi NCR", regularity: "Not picked up regularly", keywords: ["sunscreen"], coverage: 1,
+    strongPins: 4, updated: day("12-11") }, o);
+}
+// Rows of two reads at PIN 999991: Dot & Key twice (one an ad), Hyphen, Pilgrim (pricier), Plum (out of band).
+const EVIDENCE = [
+  sw({ run: day("12-01"), pin: PINS[0], slot: 1, brand: "Dot & Key", product: "Dot & Key Watermelon Sunscreen", size: "50 g", price: 400, ad: true }),
+  sw({ run: day("12-01"), pin: PINS[0], slot: 2, brand: "Hyphen", price: 350 }),
+  sw({ run: day("12-01"), pin: PINS[0], slot: 3, brand: "Dot & Key", product: "Dot & Key Vitamin C Sunscreen", size: "50 g", price: 440 }),
+  sw({ run: day("12-01"), pin: PINS[0], slot: 4, brand: "Plum", price: 900 }),
+  sw({ run: day("12-11"), pin: PINS[0], slot: 1, brand: "Dot & Key", product: "Dot & Key Watermelon Sunscreen", size: "50 g", price: 400 }),
+  sw({ run: day("12-11"), pin: PINS[0], slot: 2, brand: "Pilgrim", price: 500 }),
+  sw({ run: day("12-11"), pin: PINS[0], slot: 3, brand: "Hyphen", price: 350 }),
+  sw({ run: day("12-11"), pin: PINS[0], slot: 4, brand: "(unmapped)", price: 380 }),
+].map((r) => ({ kw: r[2], region: r[3], pin: r[5], cat: r[7], slot: Number(r[9]), product: r[10], size: r[11],
+  price: Number(r[12]), ad: r[14] === "Y", brand: r[16], run: r[21] }));
+
+test("prefill: hero SKUs by reads then slot, competitors by shared reads in the price band, sponsored flag", () => {
+  const p = L.prefill(entry({ brand: "Dot & Key", track: "Hero SKU", rows: EVIDENCE }), BRANDS);
+  assert.deepEqual(p.hero, ["Dot & Key Watermelon Sunscreen 50 g", "Dot & Key Vitamin C Sunscreen 50 g"]);
+  assert.deepEqual(p.competitors, ["Hyphen", "Pilgrim"]); // Plum (900 vs median 420) out of band; marker skipped
+  assert.equal(p.sponsored, "Y");
+  assert.equal(L.prefill(entry({ brand: "Hyphen", track: "Scale", rows: EVIDENCE }), BRANDS).sponsored, "N");
+});
+
+test("planProspects: new brand appended with prefill; Watch not added; example and Test rows untouched", () => {
+  const rows = [prow({ A: "Example: GlowLab (fictional)", B: CAT, S: "Audit in progress" }),
+    prow({ A: "Test: Fixture Co (fictional)", B: CAT, S: "Test fixture" })];
+  const entries = [entry({ brand: "Dot & Key", track: "Hero SKU", rows: EVIDENCE }),
+    entry({ brand: "Hyphen", track: "Watch", rows: EVIDENCE })];
+  const plan = L.planProspects(rows, entries, BRANDS);
+  assert.deepEqual(plan.updates, []);
+  assert.deepEqual(plan.added, ["Dot & Key"]);
+  assert.deepEqual(plan.appends, [prow({ A: "Dot & Key", B: CAT, C: "Delhi NCR", I: "Y", L: "Y", S: "Added from sweep",
+    T: "Hyphen", U: "Pilgrim", W: "Dot & Key Watermelon Sunscreen 50 g", X: "Dot & Key Vitamin C Sunscreen 50 g",
+    AR: "Hero SKU", AT: "Not picked up regularly", AU: "sunscreen" })]);
+});
+
+test("planProspects: existing row fills only blanks, appends a region once, refreshes the sweep columns", () => {
+  const rows = [prow({ A: "Example: GlowLab (fictional)" }),
+    prow({ A: "dot & key ", B: "Skincare (typed)", C: "Bengaluru", S: "Screened out", T: "Minimalist", AR: "Scale",
+      AS: "Scale" }),
+    prow({ A: "Old Sweep Brand", AR: "Scale", AT: "Regular: same keyword", AU: "sunscreen" })];
+  const plan = L.planProspects(rows, [entry({ brand: "Dot & Key", track: "Hero SKU", rows: EVIDENCE })], BRANDS);
+  assert.deepEqual(plan.appends, []);
+  assert.deepEqual(plan.updates, [
+    { row: 6, col: "AR", value: "Hero SKU" }, { row: 6, col: "AT", value: "Not picked up regularly" },
+    { row: 6, col: "AU", value: "sunscreen" }, { row: 6, col: "C", value: "Bengaluru; Delhi NCR" },
+    { row: 6, col: "I", value: "Y" }, { row: 6, col: "L", value: "Y" },
+    { row: 6, col: "W", value: "Dot & Key Watermelon Sunscreen 50 g" }, { row: 6, col: "X", value: "Dot & Key Vitamin C Sunscreen 50 g" },
+    { row: 7, col: "AR", value: "" }, { row: 7, col: "AT", value: "" }, { row: 7, col: "AU", value: "" }]);
+  // B (typed), S (typed), T-V (one competitor typed) and AS (override) are kept.
+});
+
+test("planProspects: running the plan twice changes nothing the second time", () => {
+  const rows = [prow({ A: "Example: GlowLab (fictional)" }), prow({ A: "Dot & Key", C: "Bengaluru" })];
+  const entries = [entry({ brand: "Dot & Key", track: "Hero SKU", rows: EVIDENCE }),
+    entry({ brand: "Hyphen", track: "Scale", regularity: "Regular: same keyword", coverage: 0.5, rows: EVIDENCE })];
+  const once = applyPlan(rows, L.planProspects(rows, entries, BRANDS));
+  const again = L.planProspects(once, entries, BRANDS);
+  assert.deepEqual(again, { updates: [], appends: [], added: [] });
+});
+
+test("prospectRanges: appended rows write only the sweep-filled columns", () => {
+  const r = prow({ A: "Dot & Key", B: CAT, C: "Delhi NCR", I: "Y", L: "N", S: "Added from sweep", W: "x 50 g", AR: "Scale" });
+  assert.deepEqual(L.prospectRanges(9, [r]), [
+    { range: "'Prospects'!A9:C9", values: [["Dot & Key", CAT, "Delhi NCR"]] },
+    { range: "'Prospects'!I9:I9", values: [["Y"]] },
+    { range: "'Prospects'!L9:L9", values: [["N"]] },
+    { range: "'Prospects'!S9:AA9", values: [["Added from sweep", "", "", "", "x 50 g", "", "", "", ""]] },
+    { range: "'Prospects'!AR9:AU9", values: [["Scale", "", "", ""]] }]);
+});
+
+test("classifySweeps: a price shown with a thousands separator is still read as a number", () => {
+  const rows = PINS.flatMap((pin) => [day("12-01"), day("12-11")].map((run) => sw({ run, pin, slot: 1, brand: "Dot & Key", price: "1,299" })));
+  const e = L.classifySweeps(rows, [sweepRunRow(day("12-01"), 4), sweepRunRow(day("12-11"), 4)], BRANDS, S);
+  assert.deepEqual(uniqPrices(pick(e, "Dot & Key").rows), [1299]);
+});
+function uniqPrices(rows) { return [...new Set(rows.map((r) => r.price))]; }
