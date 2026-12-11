@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Live smoke test for the sheet bridge. Uses only the test prospect.
-# Usage: scripts/bridge/smoke.sh [step]   steps: auth setup append resend invalid incomplete conflict all
+# Usage: scripts/bridge/smoke.sh [step]   steps: auth setup append resend invalid incomplete conflict refresh all
 set -uo pipefail   # no -e: every step runs and failures are counted, so cleanup always follows
 cd "$(dirname "$0")/../.."
 set -a; . bridge/.env; set +a
@@ -32,7 +32,7 @@ for c in checks:
     else:
         k, n = c.split("=")
         if len(r.get(k, [])) != int(n): bad.append("%s %d != %s" % (k, len(r.get(k, [])), n))
-print("PASS" if not bad else "FAIL", want, bad, json.dumps({k: v for k, v in r.items() if k in ("written", "skipped", "details")})[:300])
+print("PASS" if not bad else "FAIL", want, bad, json.dumps({k: v for k, v in r.items() if k in ("written", "skipped", "details", "added", "updated", "warning")})[:300])
 sys.exit(1 if bad else 0)' "$@" || echo x >> "$FAILFILE"
 }
 k() { printf '%s|%s|%s|%s|%s' "$1" Blinkit 110017 "$2" "$FIX"; }
@@ -86,6 +86,10 @@ if run incomplete; then
 fi
 if run conflict; then
   app "Runs" "$(python3 -c 'import json,sys; print(json.dumps([[sys.argv[1],sys.argv[2],"Delhi NCR",6,4,0,"Partial"]]))' "$RID" "$FIX")" | expect conflict
+fi
+if run refresh; then
+  call '{"op":"refresh"}' | expect ok
+  call '{"op":"refresh"}' | expect ok added=0 updated=0   # idempotent: the second run changes nothing
 fi
 FAILS=$(wc -l < "$FAILFILE" | tr -d ' '); rm -f "$FAILFILE"
 echo "run id: $RID; failures: $FAILS"
