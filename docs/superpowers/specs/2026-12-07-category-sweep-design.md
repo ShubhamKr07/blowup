@@ -123,20 +123,31 @@ Before the first sweep, Claude seeds Brands with the calibration brands and comm
 
 ### Sweep Board tab
 
-Pick a Run ID from a dropdown of sweep runs. The board header states:
+Controls (owner change, 2026-12-11):
 
-- the keyword and N;
-- the PIN counts: planned, Complete, Partial, Failed;
+- **Keyword:** a dropdown of the keywords swept. The board covers one keyword at a time.
+- **Sweep run:** `All` (the default) or one Run ID of that keyword.
+- **From / To:** date pickers. With `All`, only runs whose Run ID date is on or between them are included; blank means no limit. A single Run ID ignores them.
+- **List not-seen PINs at or below:** a limit, default 25%.
+
+A **read** is one PIN in one run. With `All`, a PIN swept twice counts twice, so the numbers are shares of reads.
+
+The board header states:
+
+- N and the number of runs included;
+- the PIN reads: planned, Complete, Partial, Failed;
 - the slots marked `(unmapped)`, `(ambiguous)` or `(check)`. If there are any, it adds "Board incomplete: resolve these first".
 
-Only **Complete PINs** count toward presence and not-seen. Partial PINs are listed in the header but kept out of the numbers, because a cut-short read cannot show that a brand is absent.
+Only **Complete reads** count toward presence, not-seen and discounts. Partial reads are listed in the header but kept out of those numbers, because a cut-short read cannot show that a brand is absent.
 
-One row for each brand in the roster for the keyword's category, plus any other resolved brand seen in the run:
+One row for each brand in the roster for the keyword's category, plus any other resolved brand seen in the included runs:
 
-- **Presence:** Complete PINs where it was seen / Complete PINs, from 0 of N up; best slot; average slot.
-- **Organic presence:** Complete PINs where it holds at least one unpaid slot / Complete PINs; best organic slot. Slots are still counted the way a shopper sees them, ads included.
-- **Not seen in top N for this keyword:** the Complete PINs where it did not appear. This is not a distribution gap: the brand may be sold there, below slot N, under another keyword, or out of stock and hidden.
-- **Ads:** sponsored slots / all its slots, over Complete and Partial PINs. A slot's ad flag is reliable even when the read was cut short.
+- **Presence:** Complete reads where it was seen / Complete reads; best slot; average slot.
+- **Organic presence:** Complete reads where it holds at least one unpaid slot / Complete reads; best organic slot. Slots are still counted the way a shopper sees them, ads included.
+- **Not seen in top N for this keyword:** the % of Complete reads where it did not appear. The PIN codes are listed only when that % is at or below the limit. This is not a distribution gap: the brand may be sold there, below slot N, under another keyword, or out of stock and hidden.
+- **Ads:** sponsored slots / all its slots, over Complete and Partial reads. A slot's ad flag is reliable even when the read was cut short.
+- **Avg % off MRP:** the average of 1 - selling price / MRP over its slots with both prices. A card with no MRP counts as 0% off.
+- **Discounted in:** Complete reads where at least one of its products sells below MRP / Complete reads.
 
 Rows are sorted by organic presence, then presence, then average slot. Ads can fill about half of the top slots (6 of the first 11 for `sunscreen` at 110017 on 2026-12-07), so a brand seen only through ads sinks, but it stays listed with its ad share. Marked slots are left out of every brand's numbers.
 
