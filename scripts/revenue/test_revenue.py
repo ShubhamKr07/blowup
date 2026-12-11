@@ -2,6 +2,7 @@
 Page snippets here are made up; they only mimic the shape of the real pages."""
 import datetime
 import email.message
+import http.client
 import io
 import unittest
 import urllib.error
@@ -185,11 +186,25 @@ class Fetching(unittest.TestCase):
         self.assertEqual(o.seen, [(ROBOTS, R.AGENT)])
 
     def test_robots_unreadable_means_retry_and_no_request(self):
-        for answer in (503, 403, 404, (301, "/elsewhere"), OSError("timeout")):
+        for answer in (503, 403, 404, (301, "/elsewhere"), OSError("timeout"), http.client.IncompleteRead(b"")):
             f, o, _ = fetcher({ROBOTS: answer})
             with self.assertRaises(R.Retry):
                 f.get("https://inc42.com/company/glowco/")
+            with self.assertRaises(R.Retry):
+                f.get("https://inc42.com/company/other/")  # the site is stopped: robots.txt not asked again
             self.assertEqual([u for u, _ in o.seen], [ROBOTS], answer)
+
+    def test_truncated_page_is_a_retry(self):
+        f, o, _ = fetcher({ROBOTS: "", "https://inc42.com/company/a/": http.client.IncompleteRead(b"x")})
+        with self.assertRaises(R.Retry):
+            f.get("https://inc42.com/company/a/")
+
+    def test_redirect_must_stay_https_and_go_somewhere_new(self):
+        f, o, _ = fetcher({ROBOTS: "", "https://inc42.com/company/a/": (301, "http://inc42.com/company/a/"),
+                           "https://inc42.com/company/b/": (301, "")})
+        self.assertIsNone(f.get("https://inc42.com/company/a/"))
+        self.assertIsNone(f.get("https://inc42.com/company/b/"))
+        self.assertEqual(len([u for u, _ in o.seen if u != ROBOTS]), 2)
 
     def test_page_budget_counts_redirect_hops(self):
         f, o, _ = fetcher({ROBOTS: "", "https://inc42.com/company/a/": (301, "/company/a-co/"),
@@ -273,6 +288,16 @@ class Lookup(unittest.TestCase):
         self.assertEqual((kind, e["latest"], e["funding"]), ("found", 60.0, None))
         self.assertEqual(e["source"], "Unconfirmed: Entrackr FY25 https://entrackr.com/news/glowco-fy25-revenue-500")
 
+    def test_lookup_never_asks_more_than_the_page_budget(self):
+        o = FakeOpener({"https://inc42.com/robots.txt": "", "https://entrackr.com/robots.txt": "",
+                        "https://entrackr.com/tags/dotandkey":
+                            "".join('<a href="/news/dot-and-key-fy25-revenue-%d">x</a>' % i for i in range(5))})
+        c = Clock()
+        f = R.Fetcher(opener=o, clock=c.now, sleep=c.sleep)
+        f.allow(R.MAX_PAGES)
+        R.lookup(f.get, "Dot & Key", TODAY)
+        self.assertLessEqual(len([u for u, _ in o.seen if not u.endswith("/robots.txt")]), R.MAX_PAGES)
+
     def test_entrackr_retry_after_inc42_answered_is_a_retry(self):
         def get(url):
             if "entrackr" in url:
@@ -280,9 +305,6 @@ class Lookup(unittest.TestCase):
             return None
         self.assertEqual(R.lookup(get, "Glowco", TODAY), ("retry", "entrackr.com HTTP 503"))
 
-
-if __name__ == "__main__":
-    unittest.main()
 import contextlib
 import lookup as CLI
 
@@ -315,8 +337,34 @@ class Command(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertIn("dry run: nothing written", out)
 
+    def test_unknown_argument_is_refused_before_any_call(self):
+        code, calls, out = self.run_cli(["--dryrun"], {})
+        self.assertEqual((code, calls), (2, []))
+
+    def test_one_brand_error_does_not_lose_the_others(self):
+        hit = {"brand": "A", "latest": 50.0, "last": None, "fy": 25, "funding": None, "source": "Unconfirmed: Inc42 FY25 u"}
+        calls, out = [], io.StringIO()
+
+        def call(body):
+            calls.append(body)
+            return {"ok": True, "written": ["A"], "skipped": []} if "found" in body else {"ok": True, "todo": ["A", "B"]}
+
+        def look(get, b, t):
+            if b == "B":
+                raise ValueError("boom")
+            return ("found", hit)
+        with contextlib.redirect_stdout(out):
+            code = CLI.main([], call=call, look=look, today=TODAY)
+        self.assertEqual(code, 0)
+        self.assertEqual(calls[1]["found"], [hit])
+        self.assertIn("RETRY  B: unexpected ValueError: boom", out.getvalue())
+
     def test_bridge_refusal_is_reported(self):
         code, calls, out = self.run_cli([], {"A": ("miss", {"brand": "A", "latest": None, "source": "Not found"})},
                                         write_reply={"ok": False, "error": "headers_mismatch"})
         self.assertEqual(code, 1)
         self.assertIn("bridge refused the write", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

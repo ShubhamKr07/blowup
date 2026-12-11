@@ -7,6 +7,7 @@ in the run.
 """
 import datetime
 import html
+import http.client
 import re
 import time
 import urllib.error
@@ -237,8 +238,10 @@ class Fetcher:
             try:
                 rp.parse(self._open("https://%s/robots.txt" % host).splitlines())
             except urllib.error.HTTPError as e:
+                self.stopped.add(host)  # nothing more is asked of this site in the run
                 raise Retry("%s robots.txt unreadable (HTTP %d)" % (host, e.code))
-            except (urllib.error.URLError, OSError) as e:
+            except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+                self.stopped.add(host)
                 raise Retry("%s robots.txt unreadable (%s)" % (host, e))
             self.robots[host] = rp
         return self.robots[host]
@@ -248,6 +251,8 @@ class Fetcher:
         host = urllib.parse.urlsplit(url).netloc
         if host in self.stopped:
             raise Retry("%s refused earlier in this run" % host)
+        # ponytail: a used-up page budget reads as no page. The cap is a fixed rule, so a rerun hits it the same way;
+        # retrying would loop forever. Only reached when both first slugs 404 (Inc42 2 + Entrackr 2 + articles).
         if not self._rules(host).can_fetch(AGENT, url) or self.left <= 0:
             return None
         self.left -= 1
@@ -261,11 +266,12 @@ class Fetcher:
                 raise Retry("%s refused (HTTP %d)" % (host, e.code))
             if e.code in (301, 302, 303, 307, 308):
                 to = urllib.parse.urljoin(url, e.headers.get("Location") or "")
-                if hops > 0 and urllib.parse.urlsplit(to).netloc == host:
+                same = urllib.parse.urlsplit(to)
+                if hops > 0 and to != url and same.scheme == "https" and same.netloc == host:
                     return self.get(to, hops - 1)
                 return None
             raise Retry("%s HTTP %d" % (url, e.code))
-        except (urllib.error.URLError, OSError) as e:
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
             raise Retry("%s %s" % (url, e))
 
 

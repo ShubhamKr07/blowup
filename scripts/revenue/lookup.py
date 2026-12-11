@@ -41,6 +41,10 @@ def describe(e):
 
 
 def main(argv, call=None, look=R.lookup, today=None):
+    unknown = [a for a in argv if a != "--dry-run"]
+    if unknown:
+        print("unknown argument(s): %s; usage: lookup.py [--dry-run]" % " ".join(unknown))
+        return 2
     dry = "--dry-run" in argv
     if call is None:
         cfg = env(os.path.join(ROOT, "bridge", ".env"))
@@ -55,7 +59,10 @@ def main(argv, call=None, look=R.lookup, today=None):
     found, retry, misses = [], [], 0
     for brand in r["todo"]:
         fetcher.allow(R.MAX_PAGES)
-        kind, info = look(fetcher.get, brand, today)
+        try:
+            kind, info = look(fetcher.get, brand, today)
+        except Exception as e:  # one brand's unexpected error must not lose the others' results
+            kind, info = "retry", "unexpected %s: %s" % (type(e).__name__, e)
         if kind == "retry":
             retry.append(brand)
             print("RETRY  %s: %s" % (brand, info))
@@ -78,6 +85,8 @@ def main(argv, call=None, look=R.lookup, today=None):
             print("skipped %s: %s" % (s["brand"], s["reason"]))
     print("summary: %d found, %d not found, %d to retry%s" % (len(found) - misses, misses, len(retry),
                                                               " (%s)" % ", ".join(retry) if retry else ""))
+    if fetcher.stopped:
+        print("sites not asked again this run: %s" % ", ".join(sorted(fetcher.stopped)))
     return 0
 
 
