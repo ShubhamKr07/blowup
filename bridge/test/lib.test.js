@@ -514,3 +514,87 @@ test("classify: Established under one keyword wins over Scale under another", ()
   assert.deepEqual(L.sweepBrandRows(h), [["Hyphen", "Delhi NCR", "Hero SKU", "Regular: same keyword", "face wash", 1, 4,
     day("11-25")]]);
 });
+
+// Prospects display row (A-AU, 47 cells) with the given cells set by column letter.
+function prow(cells) {
+  const r = Array(47).fill("");
+  Object.entries(cells).forEach(([col, v]) => { r[L.colIndex(col)] = v; });
+  return r;
+}
+function applyPlan(rows, plan) {
+  const out = rows.map((r) => r.slice());
+  plan.updates.forEach((u) => { out[u.row - 5][L.colIndex(u.col)] = String(u.value); });
+  return out.concat(plan.appends.map((r) => r.map(String)));
+}
+function entry(o) {
+  return Object.assign({ region: "Delhi NCR", regularity: "Not picked up regularly", keywords: ["sunscreen"], coverage: 1,
+    strongPins: 4, updated: day("12-11") }, o);
+}
+// Rows of two reads at PIN 999991: Dot & Key twice (one an ad), Hyphen, Pilgrim (pricier), Plum (out of band).
+const EVIDENCE = [
+  sw({ run: day("12-01"), pin: PINS[0], slot: 1, brand: "Dot & Key", product: "Dot & Key Watermelon Sunscreen", size: "50 g", price: 400, ad: true }),
+  sw({ run: day("12-01"), pin: PINS[0], slot: 2, brand: "Hyphen", price: 350 }),
+  sw({ run: day("12-01"), pin: PINS[0], slot: 3, brand: "Dot & Key", product: "Dot & Key Vitamin C Sunscreen", size: "50 g", price: 440 }),
+  sw({ run: day("12-01"), pin: PINS[0], slot: 4, brand: "Plum", price: 900 }),
+  sw({ run: day("12-11"), pin: PINS[0], slot: 1, brand: "Dot & Key", product: "Dot & Key Watermelon Sunscreen", size: "50 g", price: 400 }),
+  sw({ run: day("12-11"), pin: PINS[0], slot: 2, brand: "Pilgrim", price: 500 }),
+  sw({ run: day("12-11"), pin: PINS[0], slot: 3, brand: "Hyphen", price: 350 }),
+  sw({ run: day("12-11"), pin: PINS[0], slot: 4, brand: "(unmapped)", price: 380 }),
+].map((r) => ({ kw: r[2], region: r[3], pin: r[5], cat: r[7], slot: Number(r[9]), product: r[10], size: r[11],
+  price: Number(r[12]), ad: r[14] === "Y", brand: r[16], run: r[21] }));
+
+test("prefill: hero SKUs by reads then slot, competitors by shared reads in the price band, sponsored flag", () => {
+  const p = L.prefill(entry({ brand: "Dot & Key", track: "Hero SKU", rows: EVIDENCE }), BRANDS);
+  assert.deepEqual(p.hero, ["Dot & Key Watermelon Sunscreen 50 g", "Dot & Key Vitamin C Sunscreen 50 g"]);
+  assert.deepEqual(p.competitors, ["Hyphen", "Pilgrim"]); // Plum (900 vs median 420) out of band; marker skipped
+  assert.equal(p.sponsored, "Y");
+  assert.equal(L.prefill(entry({ brand: "Hyphen", track: "Scale", rows: EVIDENCE }), BRANDS).sponsored, "N");
+});
+
+test("planProspects: new brand appended with prefill; Watch not added; example and Test rows untouched", () => {
+  const rows = [prow({ A: "Example: GlowLab (fictional)", B: CAT, S: "Audit in progress" }),
+    prow({ A: "Test: Fixture Co (fictional)", B: CAT, S: "Test fixture" })];
+  const entries = [entry({ brand: "Dot & Key", track: "Hero SKU", rows: EVIDENCE }),
+    entry({ brand: "Hyphen", track: "Watch", rows: EVIDENCE })];
+  const plan = L.planProspects(rows, entries, BRANDS);
+  assert.deepEqual(plan.updates, []);
+  assert.deepEqual(plan.added, ["Dot & Key"]);
+  assert.deepEqual(plan.appends, [prow({ A: "Dot & Key", B: CAT, C: "Delhi NCR", I: "Y", L: "Y", S: "Added from sweep",
+    T: "Hyphen", U: "Pilgrim", W: "Dot & Key Watermelon Sunscreen 50 g", X: "Dot & Key Vitamin C Sunscreen 50 g",
+    AR: "Hero SKU", AT: "Not picked up regularly", AU: "sunscreen" })]);
+});
+
+test("planProspects: existing row fills only blanks, appends a region once, refreshes the sweep columns", () => {
+  const rows = [prow({ A: "Example: GlowLab (fictional)" }),
+    prow({ A: "dot & key ", B: "Skincare (typed)", C: "Bengaluru", S: "Screened out", T: "Minimalist", AR: "Scale",
+      AS: "Scale" }),
+    prow({ A: "Old Sweep Brand", AR: "Scale", AT: "Regular: same keyword", AU: "sunscreen" })];
+  const plan = L.planProspects(rows, [entry({ brand: "Dot & Key", track: "Hero SKU", rows: EVIDENCE })], BRANDS);
+  assert.deepEqual(plan.appends, []);
+  assert.deepEqual(plan.updates, [
+    { row: 6, col: "AR", value: "Hero SKU" }, { row: 6, col: "AT", value: "Not picked up regularly" },
+    { row: 6, col: "AU", value: "sunscreen" }, { row: 6, col: "C", value: "Bengaluru; Delhi NCR" },
+    { row: 6, col: "I", value: "Y" }, { row: 6, col: "L", value: "Y" },
+    { row: 6, col: "W", value: "Dot & Key Watermelon Sunscreen 50 g" }, { row: 6, col: "X", value: "Dot & Key Vitamin C Sunscreen 50 g" },
+    { row: 7, col: "AR", value: "" }, { row: 7, col: "AT", value: "" }, { row: 7, col: "AU", value: "" }]);
+  // B (typed), S (typed), T-V (one competitor typed) and AS (override) are kept.
+});
+
+test("planProspects: running the plan twice changes nothing the second time", () => {
+  const rows = [prow({ A: "Example: GlowLab (fictional)" }), prow({ A: "Dot & Key", C: "Bengaluru" })];
+  const entries = [entry({ brand: "Dot & Key", track: "Hero SKU", rows: EVIDENCE }),
+    entry({ brand: "Hyphen", track: "Scale", regularity: "Regular: same keyword", coverage: 0.5, rows: EVIDENCE })];
+  const once = applyPlan(rows, L.planProspects(rows, entries, BRANDS));
+  const again = L.planProspects(once, entries, BRANDS);
+  assert.deepEqual(again, { updates: [], appends: [], added: [] });
+});
+
+test("prospectRanges: appended rows write only the sweep-filled columns", () => {
+  const r = prow({ A: "Dot & Key", B: CAT, C: "Delhi NCR", I: "Y", L: "N", S: "Added from sweep", W: "x 50 g", AR: "Scale" });
+  assert.deepEqual(L.prospectRanges(9, [r]), [
+    { range: "'Prospects'!A9:C9", values: [["Dot & Key", CAT, "Delhi NCR"]] },
+    { range: "'Prospects'!I9:I9", values: [["Y"]] },
+    { range: "'Prospects'!L9:L9", values: [["N"]] },
+    { range: "'Prospects'!S9:AA9", values: [["Added from sweep", "", "", "", "x 50 g", "", "", "", ""]] },
+    { range: "'Prospects'!AR9:AU9", values: [["Scale", "", "", ""]] }]);
+});

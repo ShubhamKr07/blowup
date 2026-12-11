@@ -530,6 +530,134 @@ function sweepBrandRows(entries) {
   });
 }
 
+function median(xs) {
+  xs = xs.filter(function (x) { return isFinite(x); }).sort(function (a, b) { return a - b; });
+  if (!xs.length) return NaN;
+  var m = Math.floor(xs.length / 2);
+  return xs.length % 2 ? xs[m] : (xs[m - 1] + xs[m]) / 2;
+}
+
+function byCountThenName(a, b) { return b.n - a.n || (a.k < b.k ? -1 : a.k > b.k ? 1 : 0); }
+
+// Hero SKUs, competitors and the sponsored flag for an entry, from the reads that gave its track.
+function prefill(e, brands) {
+  var known = {};
+  brands.forEach(function (b) { if (b[1]) known[b[1]] = true; });
+  var own = e.rows.filter(function (x) { return x.brand === e.brand; });
+  var ownReads = {}, sku = {};
+  own.forEach(function (x) {
+    ownReads[readKey(x)] = true;
+    var name = (x.product + " " + x.size).trim();
+    var s = sku[name] = sku[name] || { reads: {}, slots: [] };
+    s.reads[readKey(x)] = true;
+    s.slots.push(x.slot);
+  });
+  var hero = Object.keys(sku).map(function (k) {
+    var s = sku[k];
+    return { k: k, n: Object.keys(s.reads).length, avg: s.slots.reduce(function (a, b) { return a + b; }, 0) / s.slots.length };
+  }).sort(function (a, b) { return b.n - a.n || a.avg - b.avg || (a.k < b.k ? -1 : a.k > b.k ? 1 : 0); })
+    .slice(0, 5).map(function (h) { return h.k; });
+  var mine = median(own.map(function (x) { return x.price; }));
+  var shared = {}, prices = {};
+  e.rows.forEach(function (x) {
+    if (x.brand === e.brand || !isRealBrand(known, x.brand)) return;
+    (prices[x.brand] = prices[x.brand] || []).push(x.price);
+    if (ownReads[readKey(x)]) (shared[x.brand] = shared[x.brand] || {})[readKey(x)] = true;
+  });
+  // ponytail: price per pack, not per ml or gram (spec 7); upgrade when pack sizes are parsed.
+  var competitors = Object.keys(shared).filter(function (b) {
+    var m = median(prices[b]);
+    return !isFinite(mine) || (isFinite(m) && m >= 0.5 * mine && m <= 1.5 * mine);
+  }).map(function (b) { return { k: b, n: Object.keys(shared[b]).length }; }).sort(byCountThenName)
+    .slice(0, 3).map(function (c) { return c.k; });
+  return { hero: hero, competitors: competitors, sponsored: own.some(function (x) { return x.ad; }) ? "Y" : "N" };
+}
+
+var LIB_P = { brand: 0, category: 1, regions: 2, onBlinkit: 8, sponsored: 11, status: 18, comp: 19, hero: 22,
+  track: 43, regularity: 45, keywords: 46 };
+
+function splitRegions(s) { return String(s).split(";").map(function (x) { return x.trim(); }).filter(Boolean); }
+
+function planProspects(prospectRows, entries, brands) {
+  var category = {};
+  brands.forEach(function (b) { if (b[1]) category[b[1]] = b[2]; });
+  // One record per brand (all regions) that qualifies: Scale or Hero SKU.
+  var q = {};
+  entries.forEach(function (e) {
+    if (e.track === "Watch") return;
+    var key = e.brand.trim().toLowerCase(), r = q[key];
+    if (!r) r = q[key] = { brand: e.brand, regions: [], keywords: [], best: e, regularity: e.regularity };
+    if (r.regions.indexOf(e.region) < 0) r.regions.push(e.region);
+    e.keywords.forEach(function (k) { if (r.keywords.indexOf(k) < 0) r.keywords.push(k); });
+    var rank = LIB_TRACKS.indexOf(e.track), bestRank = LIB_TRACKS.indexOf(r.best.track);
+    if (rank < bestRank || (rank === bestRank && e.coverage > r.best.coverage)) r.best = e;
+    if (LIB_REG_LABELS.indexOf(e.regularity) < LIB_REG_LABELS.indexOf(r.regularity)) r.regularity = e.regularity;
+  });
+  Object.keys(q).forEach(function (k) { q[k].keywords.sort(); });
+
+  var updates = [], seen = {};
+  prospectRows.forEach(function (row, i) {
+    var name = String(row[0]).trim();
+    if (!name) return;
+    var key = name.toLowerCase();
+    seen[key] = true;
+    if (i === 0 || name.indexOf("Test:") === 0) return; // sheet row 5 is the example
+    var sheetRow = 5 + i, r = q[key];
+    function set(idx, v) { if (String(row[idx]) !== String(v)) updates.push({ row: sheetRow, col: colLetter(idx), value: v }); }
+    function fill(idx, v) { if (row[idx] === "" && v !== "") updates.push({ row: sheetRow, col: colLetter(idx), value: v }); }
+    set(LIB_P.track, r ? r.best.track : "");
+    set(LIB_P.regularity, r ? r.regularity : "");
+    set(LIB_P.keywords, r ? r.keywords.join("; ") : "");
+    if (!r) return;
+    var regions = splitRegions(row[LIB_P.regions]);
+    var extra = r.regions.filter(function (x) { return regions.indexOf(x) < 0; });
+    if (extra.length) set(LIB_P.regions, regions.concat(extra).join("; "));
+    var p = prefill(r.best, brands);
+    fill(LIB_P.category, category[r.brand] || "");
+    fill(LIB_P.onBlinkit, "Y");
+    fill(LIB_P.sponsored, p.sponsored);
+    // Competitors and hero SKUs are filled only when the whole group is blank, so a typed list is never mixed.
+    if ([0, 1, 2].every(function (j) { return row[LIB_P.comp + j] === ""; })) {
+      p.competitors.forEach(function (v, j) { fill(LIB_P.comp + j, v); });
+    }
+    if ([0, 1, 2, 3, 4].every(function (j) { return row[LIB_P.hero + j] === ""; })) {
+      p.hero.forEach(function (v, j) { fill(LIB_P.hero + j, v); });
+    }
+  });
+
+  var appends = [], added = [];
+  Object.keys(q).sort().forEach(function (key) {
+    if (seen[key]) return;
+    var r = q[key], p = prefill(r.best, brands), out = [];
+    for (var j = 0; j < 47; j++) out.push("");
+    out[LIB_P.brand] = r.brand;
+    out[LIB_P.category] = category[r.brand] || "";
+    out[LIB_P.regions] = r.regions.join("; ");
+    out[LIB_P.onBlinkit] = "Y";
+    out[LIB_P.sponsored] = p.sponsored;
+    out[LIB_P.status] = "Added from sweep";
+    p.competitors.forEach(function (v, j) { out[LIB_P.comp + j] = v; });
+    p.hero.forEach(function (v, j) { out[LIB_P.hero + j] = v; });
+    out[LIB_P.track] = r.best.track;
+    out[LIB_P.regularity] = r.regularity;
+    out[LIB_P.keywords] = r.keywords.join("; ");
+    appends.push(out);
+    added.push(r.brand);
+  });
+  return { updates: updates, appends: appends, added: added };
+}
+
+var LIB_PROSPECT_WRITE_RANGES = [["A", "C"], ["I", "I"], ["L", "L"], ["S", "AA"], ["AR", "AU"]];
+
+function prospectRanges(startRow, rows) {
+  var endRow = startRow + rows.length - 1;
+  return LIB_PROSPECT_WRITE_RANGES.map(function (rg) {
+    var a = colIndex(rg[0]), b = colIndex(rg[1]);
+    return { range: "'Prospects'!" + rg[0] + startRow + ":" + rg[1] + endRow,
+      values: rows.map(function (r) { return r.slice(a, b + 1); }) };
+  });
+}
+
 if (typeof module !== "undefined") {
   module.exports = { LIB_TABS: LIB_TABS, LIB_READ_TABS: LIB_READ_TABS, LIB_LOG_TABS: LIB_LOG_TABS,
     compareHeaders: compareHeaders, isRunId: isRunId, colLetter: colLetter, colIndex: colIndex,
@@ -539,5 +667,6 @@ if (typeof module !== "undefined") {
     LIB_SETTINGS: LIB_SETTINGS, LIB_BASE_SETTINGS: LIB_BASE_SETTINGS, settingsProblems: settingsProblems,
     LIB_SWEEP_BRANDS_HEADERS: LIB_SWEEP_BRANDS_HEADERS, LIB_PROSPECT_SWEEP_HEADERS: LIB_PROSPECT_SWEEP_HEADERS,
     isCompleteSweepRun: isCompleteSweepRun,
-    classifySweeps: classifySweeps, sweepBrandRows: sweepBrandRows, LIB_REG_LABELS: LIB_REG_LABELS, LIB_TRACKS: LIB_TRACKS };
+    classifySweeps: classifySweeps, sweepBrandRows: sweepBrandRows, LIB_REG_LABELS: LIB_REG_LABELS, LIB_TRACKS: LIB_TRACKS,
+    prefill: prefill, planProspects: planProspects, prospectRanges: prospectRanges };
 }
