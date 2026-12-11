@@ -21,11 +21,11 @@ Spec: `docs/superpowers/specs/2026-12-11-revenue-lookup-design.md` (approved, Co
 - `bridge/Lib.js` keeps its ES5 style (`var`, `function`).
 - Commit messages end with a blank line and `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 
-## Notes against the spec (owner to confirm)
+## Notes against the spec (owner approved 2026-12-11; spec updated to match)
 
 1. **Rounded figures agree.** Spec section 4 says two different figures for the newest FY are a conflict. A live Entrackr article had the headline "Rs 515 Cr in FY25" and the body "Rs 514.8 crore in FY25, from Rs 347.4 crore in FY24"; read literally that is a conflict and the article is lost. The plan treats two figures as the same only when one is the other rounded (515 and 514.8 agree; 517.6 and 517.4 do not), then takes the one with a previous year, then the most precise. Any other difference is still a conflict (Codex plan review: no percentage tolerance).
 3. **Inc42 summary line not used for figures.** Spec section 4 lets the summary line `Revenue: ₹A Cr+ (FYyy) ±g% Prev. FY` fill revenue when the page has no `reported revenue of` sentence. On the live Minimalist page the summary shows Rs 448.3 Cr while the sentence and Entrackr's operating revenue show about Rs 515 Cr, so it is a different measure. The plan takes figures only from the sentence; a page with only the summary gives nothing from Inc42 and the lookup goes on to Entrackr. The summary is still noted in H when it differs.
-4. **An Inc42 retry ends the brand as a retry** (no Entrackr fallback in that run), so a figure from the second source never replaces the first source's answer just because the first was unreachable. **Any robots.txt answer other than a page (404 and redirects included) is a retry,** per spec section 2 ("cannot be read"). **Redirect hops count toward the 5 pages per brand.**
+4. **If Inc42 cannot be reached, the Entrackr figure is used** (owner's decision, overriding Codex's suggestion to retry the whole brand), with the Entrackr article as the link in H; with no Entrackr figure the brand is a retry, not a miss. **Any robots.txt answer other than a page (404 and redirects included) is a retry,** per spec section 2 ("cannot be read"). **Redirect hops count toward the 5 pages per brand.**
 2. **Entrackr links.** The live tag page links articles as `/fintrackr/<slug>-<id>` and, for older ones, `/YYYY/MM/<slug>/`, newest first. The plan accepts those paths too and keeps page order; `income` counts as a revenue word in the slug.
 
 ## File Structure
@@ -578,19 +578,18 @@ class Lookup(unittest.TestCase):
             return None
         self.assertEqual(R.lookup(get, "Glowco", TODAY), ("retry", "timeout"))
 
-    def test_inc42_retry_is_not_replaced_by_an_entrackr_hit(self):
+    def test_inc42_unreachable_uses_the_entrackr_figure(self):
         hit = {"https://entrackr.com/tags/glowco": '<a href="/news/glowco-fy25-revenue-500">x</a>',
                "https://entrackr.com/news/glowco-fy25-revenue-500":
                    article("Glowco FY25", "Glowco's revenue rose to Rs 60 crore in FY25.")}
-        asked = []
 
         def get(url):
-            asked.append(url)
             if "inc42" in url:
                 raise R.Retry("inc42.com refused (HTTP 429)")
             return hit.get(url)
-        self.assertEqual(R.lookup(get, "Glowco", TODAY), ("retry", "inc42.com refused (HTTP 429)"))
-        self.assertEqual(asked, ["https://inc42.com/company/glowco/"])
+        kind, e = R.lookup(get, "Glowco", TODAY)
+        self.assertEqual((kind, e["latest"], e["funding"]), ("found", 60.0, None))
+        self.assertEqual(e["source"], "Unconfirmed: Entrackr FY25 https://entrackr.com/news/glowco-fy25-revenue-500")
 
     def test_entrackr_retry_after_inc42_answered_is_a_retry(self):
         def get(url):
@@ -887,8 +886,9 @@ class Fetcher:
 
 def lookup(get, brand, today):
     """('found', entry) | ('miss', entry) | ('retry', reason). get(url) -> HTML or None, may raise Retry.
-    A retryable failure on Inc42 (the first source) ends the brand as a retry: an Entrackr figure is not used in its
-    place, so the next run asks Inc42 again."""
+    If Inc42 cannot be reached, an Entrackr figure is still used (owner, 2026-12-11); with no Entrackr figure the brand
+    is a retry, not a miss, because Inc42 never answered."""
+    retry = None
     try:
         for s in slugs(brand):
             url = INC42 % s
@@ -900,6 +900,9 @@ def lookup(get, brand, today):
                 src = "Unconfirmed: Inc42 FY%d %s" % (r["fy"], url) + ("; " + r["note"] if r["note"] else "")
                 return "found", entry(brand, r, r["funding"], src)
             break
+    except Retry as e:
+        retry = str(e)
+    try:
         tag = None
         for s in slugs(brand):
             tag = get(ENTRACKR + "/tags/" + s)
@@ -912,11 +915,13 @@ def lookup(get, brand, today):
             if r:
                 results.append((r, ENTRACKR + path))
     except Retry as e:
-        return "retry", str(e)
+        return "retry", retry or str(e)
     if results:
         top = max(r["fy"] for r, _ in results)
         r, url = next(x for x in results if x[0]["fy"] == top)
         return "found", entry(brand, r, None, "Unconfirmed: Entrackr FY%d %s" % (r["fy"], url))
+    if retry:
+        return "retry", retry
     return "miss", {"brand": brand, "latest": None, "source": "Not found: Inc42, Entrackr (%s)" % today.isoformat()}
 
 
@@ -1155,4 +1160,4 @@ Expected: push lists Code.js, Lib.js, appsscript.json; deploy prints the same de
 - Spec 2 sources and rules: Task 3 (`Fetcher`: robots.txt with AGENT, GAP, no automatic redirects and one same-site redirect, 403/429 stop, `allow(MAX_PAGES)` page budget per brand; `lookup`: order Inc42 then Entrackr). Spec 3 slugs and title check: Task 3 (`slugs`, `title_ok`). Spec 4 figures: Task 3 (`parse_inc42`, `parse_entrackr`, `funding`, newest FY, previous year only FY − 1, sentence form only, conflicts except rounding). Spec 5 writing: Task 1 (`revenueTodo`, `planRevenue`), Task 2 (`revenueOp` re-reads under the lock), Task 4 (miss vs retry, summary). Spec 6 errors: Tasks 3-4 (Retry leaves the brand untouched; a bridge refusal is printed). Spec 7 sheet: Task 5. Spec 8 testing: Tasks 1, 3, 4 and the live run in Task 6.
 - `revenueOp` reads A-H with `prospectsTo(pr, "H")` immediately before planning, under the script lock: this is the spec's re-read before write; the sub-second window to a person typing is accepted as in part 1.
 - A brand whose robots.txt fetch fails is a retry, not a miss, so nothing is written for it.
-- Codex plan review (5 findings) addressed: Inc42 retry no longer falls back to Entrackr; any robots.txt failure is a retry; Inc42 figures only from the sentence form; conflicts only forgiven for rounding; redirect hops charged to the page budget (`Fetcher.allow`). Tests added for each.
+- Codex plan review (5 findings) addressed: Inc42 unreachable plus no Entrackr figure is a retry, never a miss (owner chose to keep the Entrackr fallback); any robots.txt failure is a retry; Inc42 figures only from the sentence form; conflicts only forgiven for rounding; redirect hops charged to the page budget (`Fetcher.allow`). Tests added for each.
