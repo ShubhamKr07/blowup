@@ -230,6 +230,7 @@ class Fetching(unittest.TestCase):
                            "https://inc42.com/company/a-co/": "page", "https://inc42.com/company/b/": "B"})
         f.allow(2)
         self.assertEqual(f.get("https://inc42.com/company/a/"), "page")
+        self.assertEqual(f.trail[0], "https://inc42.com/company/a/ redirect to https://inc42.com/company/a-co/")
         self.assertIsNone(f.get("https://inc42.com/company/b/"))
         self.assertEqual(len([u for u, _ in o.seen if u != ROBOTS]), 2)
         f.allow(1)

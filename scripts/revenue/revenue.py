@@ -275,6 +275,7 @@ class Fetcher:
                 to = urllib.parse.urljoin(url, e.headers.get("Location") or "")
                 same = urllib.parse.urlsplit(to)
                 if hops > 0 and to != url and same.scheme == "https" and same.netloc == host:
+                    self.trail.append("%s redirect to %s" % (url, to))
                     return self.get(to, hops - 1)
                 self.trail.append("%s redirect to %s not followed" % (url, to))
                 return None
