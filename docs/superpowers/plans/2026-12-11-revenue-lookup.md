@@ -23,7 +23,9 @@ Spec: `docs/superpowers/specs/2026-12-11-revenue-lookup-design.md` (approved, Co
 
 ## Notes against the spec (owner to confirm)
 
-1. **Rounded figures agree.** Spec section 4 says two different figures for the newest FY are a conflict. A live Entrackr article had the headline "Rs 515 Cr in FY25" and the body "Rs 514.8 crore in FY25, from Rs 347.4 crore in FY24"; read literally that is a conflict and the article is lost. The plan treats same-FY figures within 1% as agreeing and takes the one with a previous year, then the most precise. Figures more than 1% apart are still a conflict.
+1. **Rounded figures agree.** Spec section 4 says two different figures for the newest FY are a conflict. A live Entrackr article had the headline "Rs 515 Cr in FY25" and the body "Rs 514.8 crore in FY25, from Rs 347.4 crore in FY24"; read literally that is a conflict and the article is lost. The plan treats two figures as the same only when one is the other rounded (515 and 514.8 agree; 517.6 and 517.4 do not), then takes the one with a previous year, then the most precise. Any other difference is still a conflict (Codex plan review: no percentage tolerance).
+3. **Inc42 summary line not used for figures.** Spec section 4 lets the summary line `Revenue: ₹A Cr+ (FYyy) ±g% Prev. FY` fill revenue when the page has no `reported revenue of` sentence. On the live Minimalist page the summary shows Rs 448.3 Cr while the sentence and Entrackr's operating revenue show about Rs 515 Cr, so it is a different measure. The plan takes figures only from the sentence; a page with only the summary gives nothing from Inc42 and the lookup goes on to Entrackr. The summary is still noted in H when it differs.
+4. **An Inc42 retry ends the brand as a retry** (no Entrackr fallback in that run), so a figure from the second source never replaces the first source's answer just because the first was unreachable. **Any robots.txt answer other than a page (404 and redirects included) is a retry,** per spec section 2 ("cannot be read"). **Redirect hops count toward the 5 pages per brand.**
 2. **Entrackr links.** The live tag page links articles as `/fintrackr/<slug>-<id>` and, for older ones, `/YYYY/MM/<slug>/`, newest first. The plan accepts those paths too and keeps page order; `income` counts as a revenue word in the slug.
 
 ## File Structure
@@ -38,7 +40,7 @@ Spec: `docs/superpowers/specs/2026-12-11-revenue-lookup-design.md` (approved, Co
 | `scripts/revenue/lookup.py` (create) | The command: todo from the bridge, look up each brand, send results, print a summary. |
 | `scripts/revenue/test_revenue.py` (create) | `unittest` tests for both Python files. |
 
-Test counts: node 44 now, 50 after Task 1. Python 30 after Task 3, 33 after Task 4. All code below was run in a scratch copy of this branch: node 50/50, Python 33/33 on both `/usr/bin/python3` and Python 3.13, `node --check` on Lib.js + Code.js clean, `bash -n smoke.sh` clean; `parse_inc42` and `parse_entrackr` were also checked on saved live pages (Minimalist: Inc42 FY25 Rs 517.6 Cr from Rs 350.1 Cr, funding N, note "page also shows Rs 448.3 Cr"; Entrackr FY26 Rs 690.2 Cr from Rs 506.5 Cr).
+Test counts: node 44 now, 50 after Task 1. Python 33 after Task 3, 36 after Task 4. All code below was run in a scratch copy of this branch: node 50/50, Python 36/36 on both `/usr/bin/python3` and Python 3.13, `node --check` on Lib.js + Code.js clean, `bash -n smoke.sh` clean; `parse_inc42` and `parse_entrackr` were also checked on saved live pages (Minimalist: Inc42 FY25 Rs 517.6 Cr from Rs 350.1 Cr, funding N, note "page also shows Rs 448.3 Cr"; Entrackr FY26 Rs 690.2 Cr from Rs 506.5 Cr).
 
 ---
 
@@ -309,7 +311,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 - Test: `scripts/revenue/test_revenue.py`
 
 **Interfaces:**
-- Produces (used by Task 4): `AGENT`, `GAP`, `MAX_PAGES`, `Retry`, `fmt(x) -> str`, `Fetcher(opener=None, clock=time.monotonic, sleep=time.sleep)` with `.get(url) -> str | None` (raises `Retry`), `lookup(get, brand, today) -> ("found", entry) | ("miss", entry) | ("retry", reason)` where entry is the bridge entry of Task 2.
+- Produces (used by Task 4): `AGENT`, `GAP`, `MAX_PAGES`, `Retry`, `fmt(x) -> str`, `Fetcher(opener=None, clock=time.monotonic, sleep=time.sleep)` with `.allow(pages)` (page budget for the next brand) and `.get(url) -> str | None` (raises `Retry`), `lookup(get, brand, today) -> ("found", entry) | ("miss", entry) | ("retry", reason)` where entry is the bridge entry of Task 2.
 
 - [ ] **Step 1: Write the failing tests** — create `scripts/revenue/test_revenue.py`:
 
@@ -356,11 +358,8 @@ class Inc42(unittest.TestCase):
         r = R.parse_inc42(p, TODAY)
         self.assertEqual((r["latest"], r["last"], r["fy"], r["note"]), (517.6, 350.1, 25, None))
 
-    def test_summary_form_signed_growth(self):
-        up = R.parse_inc42(inc42("Glowco", "Revenue: ₹110 Cr+ (FY25) +10% Prev. FY"), TODAY)
-        self.assertEqual((up["latest"], up["last"], up["fy"]), (110.0, 100.0, 25))
-        down = R.parse_inc42(inc42("Glowco", "Revenue: ₹90 Cr+ (FY25) -10% Prev. FY"), TODAY)
-        self.assertEqual(down["last"], 100.0)
+    def test_summary_line_alone_gives_no_figure(self):
+        self.assertIsNone(R.parse_inc42(inc42("Glowco", "Revenue: ₹110 Cr+ (FY25) +10% Prev. FY"), TODAY))
 
     def test_decrease_sentence(self):
         p = inc42("Glowco", "revenue of ₹80 Cr in FY25, a decrease of 20% from FY24 (₹100 Cr)")
@@ -378,6 +377,14 @@ class Inc42(unittest.TestCase):
                             "revenue of ₹70 Cr in FY24, an increase of 40% from FY23 (₹50 Cr).")
         self.assertEqual(R.parse_inc42(p, TODAY)["fy"], 24)
 
+    def test_near_conflict_is_still_a_conflict_but_rounding_agrees(self):
+        near = inc42("Glowco", "revenue of ₹517.6 Cr in FY25, an increase of 5% from FY24 (₹490 Cr). "
+                               "revenue of ₹517.4 Cr in FY25, an increase of 5% from FY24 (₹490 Cr).")
+        self.assertIsNone(R.parse_inc42(near, TODAY))
+        rounded = inc42("Glowco", "revenue of ₹515 Cr in FY25, an increase of 5% from FY24 (₹490 Cr). "
+                                  "revenue of ₹514.8 Cr in FY25, an increase of 5% from FY24 (₹490.2 Cr).")
+        self.assertEqual(R.parse_inc42(rounded, TODAY)["latest"], 514.8)
+
     def test_conflicting_sentences_same_fy_is_a_miss(self):
         p = inc42("Glowco", "revenue of ₹50 Cr in FY25, an increase of 5% from FY24 (₹47.6 Cr). "
                             "revenue of ₹60 Cr in FY25, an increase of 5% from FY24 (₹57 Cr).")
@@ -388,8 +395,8 @@ class Inc42(unittest.TestCase):
         self.assertIsNone(R.parse_inc42(p, TODAY)["last"])
 
     def test_lakh_and_future_fy_ignored(self):
-        self.assertIsNone(R.parse_inc42(inc42("Glowco", "Revenue: ₹50 L+ (FY25) +10% Prev. FY"), TODAY))
-        self.assertIsNone(R.parse_inc42(inc42("Glowco", "Revenue: ₹50 Cr+ (FY29) +10% Prev. FY"), TODAY))
+        self.assertIsNone(R.parse_inc42(inc42("Glowco", "revenue of ₹50 L in FY25, an increase of 5% from FY24 (₹47 L)"), TODAY))
+        self.assertIsNone(R.parse_inc42(inc42("Glowco", "revenue of ₹50 Cr in FY29, an increase of 5% from FY28 (₹47 Cr)"), TODAY))
         self.assertIsNone(R.parse_inc42(inc42("Glowco", "No financials yet."), TODAY))
 
     def test_funding(self):
@@ -417,8 +424,8 @@ class Entrackr(unittest.TestCase):
                     "Glowco's revenue from operations spiked to Rs 514.8 crore in FY25, from Rs 347.4 crore in FY24.")
         self.assertEqual(R.parse_entrackr(p, "Glowco", TODAY), {"fy": 25, "latest": 514.8, "last": 347.4})
 
-    def test_figures_more_than_one_percent_apart_conflict(self):
-        p = article("Glowco FY25", "Glowco's revenue was Rs 500 crore in FY25. Glowco's revenue hit Rs 520 crore in FY25.")
+    def test_different_precise_figures_conflict(self):
+        p = article("Glowco FY25", "Glowco's revenue was Rs 514.8 crore in FY25. Glowco's revenue hit Rs 514.6 crore in FY25.")
         self.assertIsNone(R.parse_entrackr(p, "Glowco", TODAY))
 
     def test_other_company_sentence_ignored(self):
@@ -496,10 +503,21 @@ class Fetching(unittest.TestCase):
         self.assertEqual(o.seen, [(ROBOTS, R.AGENT)])
 
     def test_robots_unreadable_means_retry_and_no_request(self):
-        f, o, _ = fetcher({ROBOTS: 503})
-        with self.assertRaises(R.Retry):
-            f.get("https://inc42.com/company/glowco/")
-        self.assertEqual([u for u, _ in o.seen], [ROBOTS])
+        for answer in (503, 403, 404, (301, "/elsewhere"), OSError("timeout")):
+            f, o, _ = fetcher({ROBOTS: answer})
+            with self.assertRaises(R.Retry):
+                f.get("https://inc42.com/company/glowco/")
+            self.assertEqual([u for u, _ in o.seen], [ROBOTS], answer)
+
+    def test_page_budget_counts_redirect_hops(self):
+        f, o, _ = fetcher({ROBOTS: "", "https://inc42.com/company/a/": (301, "/company/a-co/"),
+                           "https://inc42.com/company/a-co/": "page", "https://inc42.com/company/b/": "B"})
+        f.allow(2)
+        self.assertEqual(f.get("https://inc42.com/company/a/"), "page")
+        self.assertIsNone(f.get("https://inc42.com/company/b/"))
+        self.assertEqual(len([u for u, _ in o.seen if u != ROBOTS]), 2)
+        f.allow(1)
+        self.assertEqual(f.get("https://inc42.com/company/b/"), "B")
 
     def test_requests_are_gap_seconds_apart(self):
         f, o, c = fetcher({ROBOTS: "", "https://inc42.com/company/a/": "A", "https://inc42.com/company/b/": "B"})
@@ -560,15 +578,26 @@ class Lookup(unittest.TestCase):
             return None
         self.assertEqual(R.lookup(get, "Glowco", TODAY), ("retry", "timeout"))
 
-    def test_at_most_five_pages_per_brand(self):
+    def test_inc42_retry_is_not_replaced_by_an_entrackr_hit(self):
+        hit = {"https://entrackr.com/tags/glowco": '<a href="/news/glowco-fy25-revenue-500">x</a>',
+               "https://entrackr.com/news/glowco-fy25-revenue-500":
+                   article("Glowco FY25", "Glowco's revenue rose to Rs 60 crore in FY25.")}
         asked = []
+
         def get(url):
             asked.append(url)
-            if "/tags/" in url:
-                return "".join('<a href="/news/dot-and-key-fy25-revenue-%d">x</a>' % i for i in range(5))
+            if "inc42" in url:
+                raise R.Retry("inc42.com refused (HTTP 429)")
+            return hit.get(url)
+        self.assertEqual(R.lookup(get, "Glowco", TODAY), ("retry", "inc42.com refused (HTTP 429)"))
+        self.assertEqual(asked, ["https://inc42.com/company/glowco/"])
+
+    def test_entrackr_retry_after_inc42_answered_is_a_retry(self):
+        def get(url):
+            if "entrackr" in url:
+                raise R.Retry("entrackr.com HTTP 503")
             return None
-        R.lookup(get, "Dot & Key", TODAY)
-        self.assertLessEqual(len(asked), R.MAX_PAGES)
+        self.assertEqual(R.lookup(get, "Glowco", TODAY), ("retry", "entrackr.com HTTP 503"))
 
 
 if __name__ == "__main__":
@@ -670,45 +699,52 @@ def _newest(cands, today):
     return [c for c in ok if c["fy"] == top]
 
 
+def _decimals(x):
+    t = fmt(x)
+    return len(t) - t.index(".") - 1 if "." in t else 0
+
+
+def _same(a, b):
+    """Equal, or one is the other rounded (a headline's 'Rs 515 Cr' for the body's 'Rs 514.8 crore')."""
+    d = min(_decimals(a), _decimals(b))
+    return round(a, d) == round(b, d)
+
+
 def _one(cands):
-    """The figure among same-FY candidates, or None when they differ by more than 1% (a conflict). Figures within 1%
-    agree (a headline's rounded 'Rs 515 Cr' and the body's 'Rs 514.8 crore'): the one with a previous year wins,
-    then the most precise."""
-    vals = [c["latest"] for c in cands]
-    if max(vals) > min(vals) * 1.01:
+    """The figure among same-FY candidates, or None when two of them differ beyond rounding (a conflict).
+    Agreeing figures give the one with a previous year, then the most precise."""
+    if any(not _same(a["latest"], b["latest"]) for a in cands for b in cands):
         return None
-    return max(cands, key=lambda c: (c["last"] is not None, len(fmt(c["latest"]))))
+    return max(cands, key=lambda c: (c["last"] is not None, _decimals(c["latest"])))
 
 
 INC42_SENTENCE = re.compile(
     r"revenue of ₹\s?" + NUM + r" Cr in FY ?(\d{2,4}), an? (increase|decrease) of ([\d.]+)% from FY ?(\d{2,4})"
     r" \(₹\s?" + NUM + r" Cr\)", re.I)
-INC42_SUMMARY = re.compile(r"Revenue: ₹\s?" + NUM + r" Cr\+? \(FY ?(\d{2,4})\)\s*([+-])\s?([\d.]+)\s?% Prev\. FY", re.I)
+INC42_SUMMARY = re.compile(r"Revenue: ₹\s?" + NUM + r" Cr\+? \(FY ?(\d{2,4})\)", re.I)
 INC42_FUNDING = re.compile(r"Last funding:\s*(\d{2})/(\d{2})/(\d{4})")
 
 
 def parse_inc42(page, today):
-    """{latest, last, fy, funding, note} from an Inc42 company page, or None (no figure, or a conflict)."""
+    """{latest, last, fy, funding, note} from an Inc42 company page, or None (no figure, or a conflict).
+    Figures come only from the FAQ sentence 'reported revenue of ...': the page's 'Revenue: ... (FYyy)' summary line
+    can be a different measure (seen: Rs 448.3 Cr against the sentence's and Entrackr's operating revenue of about
+    Rs 515 Cr), so it is only noted when it differs."""
     text = page_text(page)
-    sent, summ = [], []
+    sent = []
     for m in INC42_SENTENCE.finditer(text):
         fy, prev, b = fy_of(m.group(2)), fy_of(m.group(5)), amount(m.group(6))
-        sent.append({"form": 1, "fy": fy, "latest": amount(m.group(1)), "last": b if prev == fy - 1 and b > 0 else None})
-    for m in INC42_SUMMARY.finditer(text):
-        a, g = amount(m.group(1)), float(m.group(4)) * (-1 if m.group(3) == "-" else 1)
-        summ.append({"form": 2, "fy": fy_of(m.group(2)), "latest": a,
-                     "last": round(a / (1 + g / 100), 1) if g > -100 else None})
-    newest = _newest(sent + summ, today)
-    if not newest:
-        return None
-    s1 = [c for c in newest if c["form"] == 1]
-    s2 = [c for c in newest if c["form"] == 2]
-    pick = _one(s1) if s1 else _one(s2)
+        sent.append({"fy": fy, "latest": amount(m.group(1)), "last": b if prev == fy - 1 and b > 0 else None})
+    newest = _newest(sent, today)
+    pick = _one(newest) if newest else None
     if pick is None:
         return None
     note = None
-    if s1 and s2 and s2[0]["latest"] != pick["latest"]:
-        note = "page also shows Rs %s Cr" % fmt(s2[0]["latest"])
+    for m in INC42_SUMMARY.finditer(text):
+        a = amount(m.group(1))
+        if fy_of(m.group(2)) == pick["fy"] and not _same(a, pick["latest"]):
+            note = "page also shows Rs %s Cr" % fmt(a)
+            break
     return {"latest": pick["latest"], "last": pick["last"], "fy": pick["fy"], "funding": funding(text, today),
             "note": note}
 
@@ -785,13 +821,19 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class Fetcher:
-    """Polite GET: robots.txt per site (fetched with AGENT), GAP seconds between requests, no automatic redirects,
-    one same-site redirect followed if allowed, a refusing site stopped for the run."""
+    """Polite GET: robots.txt per site (fetched with AGENT; unreadable means retry), GAP seconds between requests,
+    at most `left` page requests until allow() is called again, no automatic redirects, one same-site redirect
+    followed if allowed, a refusing site stopped for the run."""
 
     def __init__(self, opener=None, clock=time.monotonic, sleep=time.sleep):
         self.opener = opener or urllib.request.build_opener(_NoRedirect)
         self.clock, self.sleep = clock, sleep
         self.robots, self.stopped, self.last = {}, set(), None
+        self.left = MAX_PAGES
+
+    def allow(self, pages):
+        """Page requests the next brand may make (robots.txt not counted, redirect hops counted)."""
+        self.left = pages
 
     def _open(self, url):
         if self.last is not None:
@@ -809,12 +851,7 @@ class Fetcher:
             try:
                 rp.parse(self._open("https://%s/robots.txt" % host).splitlines())
             except urllib.error.HTTPError as e:
-                if e.code in (401, 403):
-                    rp.disallow_all = True
-                elif 400 <= e.code < 500:
-                    rp.allow_all = True
-                else:
-                    raise Retry("%s robots.txt unreadable (HTTP %d)" % (host, e.code))
+                raise Retry("%s robots.txt unreadable (HTTP %d)" % (host, e.code))
             except (urllib.error.URLError, OSError) as e:
                 raise Retry("%s robots.txt unreadable (%s)" % (host, e))
             self.robots[host] = rp
@@ -825,8 +862,9 @@ class Fetcher:
         host = urllib.parse.urlsplit(url).netloc
         if host in self.stopped:
             raise Retry("%s refused earlier in this run" % host)
-        if not self._rules(host).can_fetch(AGENT, url):
+        if not self._rules(host).can_fetch(AGENT, url) or self.left <= 0:
             return None
+        self.left -= 1
         try:
             return self._open(url)
         except urllib.error.HTTPError as e:
@@ -848,20 +886,13 @@ class Fetcher:
 # ---- one brand ---------------------------------------------------------------------------------------------
 
 def lookup(get, brand, today):
-    """('found', entry) | ('miss', entry) | ('retry', reason). get(url) -> HTML or None, may raise Retry."""
-    budget = [MAX_PAGES]
-
-    def page(url):
-        if budget[0] <= 0:
-            return None
-        budget[0] -= 1
-        return get(url)
-
-    retry = None
+    """('found', entry) | ('miss', entry) | ('retry', reason). get(url) -> HTML or None, may raise Retry.
+    A retryable failure on Inc42 (the first source) ends the brand as a retry: an Entrackr figure is not used in its
+    place, so the next run asks Inc42 again."""
     try:
         for s in slugs(brand):
             url = INC42 % s
-            p = page(url)
+            p = get(url)
             if p is None:
                 continue
             r = parse_inc42(p, today) if title_ok(p, brand) else None
@@ -869,28 +900,23 @@ def lookup(get, brand, today):
                 src = "Unconfirmed: Inc42 FY%d %s" % (r["fy"], url) + ("; " + r["note"] if r["note"] else "")
                 return "found", entry(brand, r, r["funding"], src)
             break
-    except Retry as e:
-        retry = str(e)
-    try:
         tag = None
         for s in slugs(brand):
-            tag = page(ENTRACKR + "/tags/" + s)
+            tag = get(ENTRACKR + "/tags/" + s)
             if tag is not None:
                 break
         results = []
         for path in article_links(tag or "")[:2]:
-            p = page(ENTRACKR + path)
+            p = get(ENTRACKR + path)
             r = parse_entrackr(p, brand, today) if p else None
             if r:
                 results.append((r, ENTRACKR + path))
-        if results:
-            top = max(r["fy"] for r, _ in results)
-            r, url = next(x for x in results if x[0]["fy"] == top)
-            return "found", entry(brand, r, None, "Unconfirmed: Entrackr FY%d %s" % (r["fy"], url))
     except Retry as e:
-        retry = retry or str(e)
-    if retry:
-        return "retry", retry
+        return "retry", str(e)
+    if results:
+        top = max(r["fy"] for r, _ in results)
+        r, url = next(x for x in results if x[0]["fy"] == top)
+        return "found", entry(brand, r, None, "Unconfirmed: Entrackr FY%d %s" % (r["fy"], url))
     return "miss", {"brand": brand, "latest": None, "source": "Not found: Inc42, Entrackr (%s)" % today.isoformat()}
 
 
@@ -902,7 +928,7 @@ def entry(brand, r, fund, source):
 - [ ] **Step 4: Run the tests**
 
 Run: `/usr/bin/python3 -m unittest discover -s scripts/revenue -v`
-Expected: `Ran 30 tests`, `OK`.
+Expected: `Ran 33 tests`, `OK`.
 
 - [ ] **Step 5: Commit**
 
@@ -1028,10 +1054,11 @@ def main(argv, call=None, look=R.lookup, today=None):
         print("bridge refused: %s" % json.dumps(r))
         return 1
     print("%d brand(s) to look up" % len(r["todo"]))
-    get = R.Fetcher().get
+    fetcher = R.Fetcher()
     found, retry, misses = [], [], 0
     for brand in r["todo"]:
-        kind, info = look(get, brand, today)
+        fetcher.allow(R.MAX_PAGES)
+        kind, info = look(fetcher.get, brand, today)
         if kind == "retry":
             retry.append(brand)
             print("RETRY  %s: %s" % (brand, info))
@@ -1064,7 +1091,7 @@ if __name__ == "__main__":
 - [ ] **Step 4: Run the tests**
 
 Run: `/usr/bin/python3 -m unittest discover -s scripts/revenue -v`
-Expected: `Ran 33 tests`, `OK`.
+Expected: `Ran 36 tests`, `OK`.
 
 - [ ] **Step 5: Commit**
 
@@ -1100,7 +1127,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 **Files:** none (deploy and run); fix commits if a step fails.
 
-- [ ] **Step 1: Tests.** `node --test bridge/test/lib.test.js` (50 pass) and `/usr/bin/python3 -m unittest discover -s scripts/revenue` (33, OK).
+- [ ] **Step 1: Tests.** `node --test bridge/test/lib.test.js` (50 pass) and `/usr/bin/python3 -m unittest discover -s scripts/revenue` (36, OK).
 
 - [ ] **Step 2: Push and redeploy keeping the URL**
 
@@ -1125,6 +1152,7 @@ Expected: push lists Code.js, Lib.js, appsscript.json; deploy prints the same de
 
 ## Self-review notes
 
-- Spec 2 sources and rules: Task 3 (`Fetcher`: robots.txt with AGENT, GAP, no automatic redirects and one same-site redirect, 403/429 stop; `lookup`: MAX_PAGES, order Inc42 then Entrackr). Spec 3 slugs and title check: Task 3 (`slugs`, `title_ok`). Spec 4 figures: Task 3 (`parse_inc42`, `parse_entrackr`, `funding`, newest FY, previous year only FY − 1, signed growth, conflicts). Spec 5 writing: Task 1 (`revenueTodo`, `planRevenue`), Task 2 (`revenueOp` re-reads under the lock), Task 4 (miss vs retry, summary). Spec 6 errors: Tasks 3-4 (Retry leaves the brand untouched; a bridge refusal is printed). Spec 7 sheet: Task 5. Spec 8 testing: Tasks 1, 3, 4 and the live run in Task 6.
+- Spec 2 sources and rules: Task 3 (`Fetcher`: robots.txt with AGENT, GAP, no automatic redirects and one same-site redirect, 403/429 stop, `allow(MAX_PAGES)` page budget per brand; `lookup`: order Inc42 then Entrackr). Spec 3 slugs and title check: Task 3 (`slugs`, `title_ok`). Spec 4 figures: Task 3 (`parse_inc42`, `parse_entrackr`, `funding`, newest FY, previous year only FY − 1, sentence form only, conflicts except rounding). Spec 5 writing: Task 1 (`revenueTodo`, `planRevenue`), Task 2 (`revenueOp` re-reads under the lock), Task 4 (miss vs retry, summary). Spec 6 errors: Tasks 3-4 (Retry leaves the brand untouched; a bridge refusal is printed). Spec 7 sheet: Task 5. Spec 8 testing: Tasks 1, 3, 4 and the live run in Task 6.
 - `revenueOp` reads A-H with `prospectsTo(pr, "H")` immediately before planning, under the script lock: this is the spec's re-read before write; the sub-second window to a person typing is accepted as in part 1.
 - A brand whose robots.txt fetch fails is a retry, not a miss, so nothing is written for it.
+- Codex plan review (5 findings) addressed: Inc42 retry no longer falls back to Entrackr; any robots.txt failure is a retry; Inc42 figures only from the sentence form; conflicts only forgiven for rounding; redirect hops charged to the page budget (`Fetcher.allow`). Tests added for each.
