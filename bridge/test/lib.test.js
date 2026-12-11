@@ -598,3 +598,10 @@ test("prospectRanges: appended rows write only the sweep-filled columns", () => 
     { range: "'Prospects'!S9:AA9", values: [["Added from sweep", "", "", "", "x 50 g", "", "", "", ""]] },
     { range: "'Prospects'!AR9:AU9", values: [["Scale", "", "", ""]] }]);
 });
+
+test("classifySweeps: a price shown with a thousands separator is still read as a number", () => {
+  const rows = PINS.flatMap((pin) => [day("12-01"), day("12-11")].map((run) => sw({ run, pin, slot: 1, brand: "Dot & Key", price: "1,299" })));
+  const e = L.classifySweeps(rows, [sweepRunRow(day("12-01"), 4), sweepRunRow(day("12-11"), 4)], BRANDS, S);
+  assert.deepEqual(uniqPrices(pick(e, "Dot & Key").rows), [1299]);
+});
+function uniqPrices(rows) { return [...new Set(rows.map((r) => r.price))]; }

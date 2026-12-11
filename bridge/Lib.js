@@ -472,16 +472,12 @@ function regularityLevel(reg, b, kw, kwCat, s) {
 
 function classifySweeps(sweepRows, runs, brands, s) {
   var good = {}, known = {}, rows = [], out = [];
-  runs.forEach(function (r) {
-    var planned = Number(r[3]);
-    if (String(r[1]).indexOf("Sweep: ") === 0 && r[8] === "Complete" && planned > 0 &&
-        Number(r[4]) === planned && Number(r[5]) === 0) good[r[0]] = true;
-  });
+  runs.forEach(function (r) { if (isCompleteSweepRun(r) && r[8] === "Complete") good[r[0]] = true; });
   brands.forEach(function (b) { if (b[1]) known[b[1]] = true; });
   sweepRows.forEach(function (r) {
     if (!good[r[21]] || r[18] !== "Complete" || !isRunId(r[21])) return;
     rows.push({ kw: r[2], region: r[3], pin: String(r[5]), cat: r[7], slot: Number(r[9]), product: String(r[10]),
-      size: String(r[11]), price: r[12] === "" ? NaN : Number(r[12]), ad: r[14] === "Y", brand: String(r[16]),
+      size: String(r[11]), price: r[12] === "" ? NaN : Number(String(r[12]).replace(/[^\d.]/g, "")), ad: r[14] === "Y", brand: String(r[16]),
       run: r[21], day: dayNum(r[21]) });
   });
   uniq(rows.map(function (x) { return x.region; })).sort().forEach(function (region) {

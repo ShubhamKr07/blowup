@@ -230,6 +230,7 @@ function refreshLocked(ss) {
     return { ok: false, error: "busy", details: "Prospects changed during the refresh; it will run again" };
   }
   var sb = sheetOf(ss, "Sweep Brands"), out = sweepBrandRows(entries), oldLast = sb.getLastRow();
+  if (out.length + 1 > sb.getMaxRows()) sb.insertRowsAfter(sb.getMaxRows(), out.length + 1 - sb.getMaxRows());
   if (out.length) data.push({ range: "'Sweep Brands'!A2:H" + (out.length + 1), values: out });
   if (data.length) Sheets.Spreadsheets.Values.batchUpdate({ valueInputOption: "RAW", data: data }, ss.getId());
   // Only after the new rows are in: clear rows left over from a longer previous list.

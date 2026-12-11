@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Live smoke test for the sheet bridge. Uses only the test prospect.
+# Live smoke test for the sheet bridge. Uses only the test prospect, except the refresh step:
+# it runs the real sweep-to-Prospects refresh (the same op as the daily trigger) on live data.
 # Usage: scripts/bridge/smoke.sh [step]   steps: auth setup append resend invalid incomplete conflict refresh all
 set -uo pipefail   # no -e: every step runs and failures are counted, so cleanup always follows
 cd "$(dirname "$0")/../.."
