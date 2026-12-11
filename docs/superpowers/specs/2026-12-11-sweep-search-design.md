@@ -12,7 +12,7 @@ Owner decision (2026-12-11): **category-search numbers come only from sweeps.** 
 
 ## 2. All Searches tab
 
-A new hidden tab, **All Searches**, built by formulas only (no one types in it). Its columns A–Y are exactly Search Log's A–Y, with the same headers:
+A new hidden tab, **All Searches**, built by formulas only (no one types in it). Its columns A–Y are exactly Search Log's A–Y, with the same headers, plus Z for sweep rows (section 3):
 
 A Timestamp, B Source, C Prospect, D Region, E City, F PIN code, G Platform, H Search type, I Keyword, J Prospect best rank (blank if absent), K Prospect organic slots in top N, L Prospect sponsored slots in top N, M Total sponsored slots in top N, N Brand at #1, O Is #1 sponsored? (Y/N), P Notes, Q Search volume tier, R Keyword weight (auto), S Weighted organic slots (auto), T Weighted prospect sponsored slots (auto), U Weighted total sponsored slots (auto), V Run ID, W Check key, X Run status (auto), Y In average (auto).
 
@@ -25,7 +25,12 @@ Row 1 is the header. Search Log is not changed and keeps every row.
 
 ## 3. Sweep rows
 
-**Sweep search:** one (Run ID, PIN code, Keyword) group of Sweep Log rows. A group is used only if its Run ID's derived status on Runs (column I) is `Complete`. Sweep writes are all-or-nothing per PIN (spec 2026-12-07), so a used group holds all N slots.
+**Sweep search:** one (Run ID, PIN code, Keyword) group of Sweep Log rows. A group is used only if:
+
+- its run is a complete sweep, by part 1's rule (`isCompleteSweepRun`): on Runs, Prospects (B) starts with `Sweep: `, Planned (D) > 0, Done (E) = Planned, Failed (F) = 0, and the derived Status (I) is `Complete`; and
+- the group holds exactly `TOPN` rows, with Slots 1 to `TOPN` each once.
+
+The sweep spec allows a Complete PIN with fewer than N slots when the list ends (none seen so far). Such a group is left out here, because the paid-share and presence denominators assume `TOPN` slots per search.
 
 **Brands:** for each sweep search, every Prospects brand (rows 6 onward) where:
 
@@ -35,7 +40,9 @@ Row 1 is the header. Search Log is not changed and keeps every row.
 
 A brand that holds no slot in that search still gets a row (0 slots, best rank blank): being absent is the visibility gap the score measures.
 
-**Brand match:** a Sweep Log slot belongs to the brand when Sweep Log Brand (Q) equals Prospects Brand (A), trimmed, case ignored. Brands added by part 1 carry the sweep's brand name, so they match; a hand-typed Prospects name must match the Brands tab name.
+**Brand match:** a Sweep Log slot belongs to the brand when the two names are equal after the sweep's own normalisation (spec 2026-12-07 section 6): lower case, `&` -> `and`, punctuation removed, spaces collapsed. So `Dot & Key`, `dot and key` and `Dot&Key` match. Brands added by part 1 carry the sweep's brand name; a hand-typed Prospects name must otherwise be the Brands tab name.
+
+**Unmatched brands are shown, not hidden:** All Searches column Z `Brand seen in sweeps?` (sweep rows only) is `Y` when the brand holds a slot in any used sweep of its category and region, else `N`. The Leaderboard does not read Z; section 6 adds a check that lists `N` brands, so a misspelt name shows up as a brand never seen rather than silently scoring as absent.
 
 **Values** (slots 1 to TOPN only):
 
@@ -69,6 +76,8 @@ A sweep row's In average is `Y` when its run date (`DATEVALUE(LEFT(Run ID,10))`)
 
 So each keyword in each region averages the Complete sweeps in the `WINDOW` days ending at its latest Complete sweep; a keyword not swept lately keeps its last average, as audits do. Audit rows keep Search Log's own In average.
 
+The averages therefore pool keywords of different ages: a keyword last swept months ago still counts with its old numbers next to one swept today. Owner decision (2026-12-11, after Codex review): keep the per-keyword window; every keyword ever swept stays in the average.
+
 ## 5. Leaderboard and Scorecard
 
 - Every `'Search Log'!` reference in Leaderboard and Scorecard formulas becomes `'All Searches'!`. Nothing else in those formulas changes, including the criteria pairs from spec 2026-12-05 (Leaderboard `Y = "Y"`; Scorecard `V = RUNSEL`, `Y = AVGSEL`).
@@ -82,13 +91,17 @@ So each keyword in each region averages the Complete sweeps in the `WINDOW` days
 - New hidden tab All Searches (section 2), placed after Sweep Brands.
 - Leaderboard and Scorecard: the reference swap (section 5).
 - Data Dictionary: a section for All Searches (purpose; each column's source for audit and sweep rows; "built by formulas, do not type here"); the Leaderboard and Scorecard search rows say they read All Searches, with category searches from sweeps.
-- `scripts/sheet/check_criteria.py`: reads `'All Searches'` in place of `'Search Log'`, and its self-test is updated to match.
+- `scripts/sheet/check_criteria.py`: reads `'All Searches'` in place of `'Search Log'`; it also fails if any Leaderboard or Scorecard formula still contains `'Search Log'!` (any function, not only COUNTIFS/SUMIFS/AVERAGEIFS). Its self-test covers both.
+- Start Here: the All Searches health cell (section 7).
+- Brands with no sweep slot: a short list on Sweep Board (`Prospects never seen in sweeps of their category`), from All Searches Z = `N`.
 
 ## 7. Errors and limits
 
 - A Prospects brand whose name differs from the sweep's brand name gets rows with 0 slots. The Data Dictionary says the name must match the Brands tab.
 - A sweep run that is not Complete gives no rows; when Runs later shows it Complete, its rows appear.
-- ponytail: one formula rebuilds every sweep row on each change; fine at today's sizes (2 sweep runs, about 10 brands). If All Searches gets slow, move the sweep block to a bridge-written tab refreshed after each sweep.
+- **Formula failure is visible:** if the All Searches formula returns an error, the Leaderboard and Scorecard search columns would read nothing. Start Here gets a health cell `All Searches` showing `OK`, or `Error: All Searches` when 'All Searches'!A1 or A2 is an error, and the Leaderboard title row shows the same text when not OK.
+- **Size:** the sweep block is bounded to Sweep Log rows 2 to 20,000 and Prospects rows 6 to 1,000. The plan prototypes the formula on the live sheet and times a recalculation with a scratch copy holding 10x today's sweep rows before rollout.
+- ponytail: one formula rebuilds every sweep row on each change. If the timed recalculation exceeds 10 s, or All Searches gets slow later, move the sweep block to a bridge-written tab refreshed after each sweep.
 
 ## 8. Testing
 
@@ -98,7 +111,10 @@ Before and after the change, through the Sheets connector:
 2. **Sweep rows by hand:** for Minimalist and WishCare in Delhi NCR, work out from the live Sweep Log (sweep `sunscreen`, runs 2026-12-07 02:54 and 2026-12-11 14:56) each sweep row's J–O and the Leaderboard's Category searches, Weighted category searches, Search presence, Share of search, Paid share of top-N, Prospect share of paid slots and #1 result is paid. All Searches and the Leaderboard match.
 3. **No audit category rows:** All Searches has no row with Source `App` or `Manual`, Search type `Generic` and a Prospect not starting with `Test:`.
 4. **Rows per search:** for one sweep search, the number of sweep rows equals the number of Prospects brands in that category and region.
-5. `python3 scripts/sheet/check_criteria.py --selftest`, then the dump checks for Leaderboard and Scorecard, pass.
+5. **Edge cases with scratch rows** (added through the connector, deleted after): a sweep run with Failed = 1 gives no rows; a group with TOPN − 1 slots gives no rows; a brand typed `dot and key` matches `Dot & Key`; a Prospects brand never seen shows Z = `N` and appears on the Sweep Board list; a second sweep of the same keyword 40 days earlier is In average `N`.
+6. **Scorecard both modes:** for Minimalist, the category columns in average mode match the hand-worked values, and with one audit run picked they are blank.
+7. `python3 scripts/sheet/check_criteria.py --selftest`, then the dump checks for Leaderboard and Scorecard (including no `'Search Log'!` left), pass.
+8. Start Here health cell shows `OK`.
 
 ## 9. Out of scope
 
