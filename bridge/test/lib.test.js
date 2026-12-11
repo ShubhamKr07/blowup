@@ -410,3 +410,107 @@ test("isCompleteSweepRun: only a sweep run with Done = Planned and no failures",
   assert.equal(L.isCompleteSweepRun(["2026-12-11 14:56", "Sweep: sunscreen", "Delhi NCR", 0, 0, 0, "Complete"]), false);
   assert.equal(L.isCompleteSweepRun(["2026-12-11 14:56", "Test: Fixture Co (fictional)", "Delhi NCR", 6, 6, 0, "Complete"]), false);
 });
+
+// ---- Sweep to Prospects (docs/superpowers/specs/2026-12-11-sweep-to-prospects-design.md). PINs 99999x are fictional.
+const CAT = "Beauty & personal care";
+const S = { window: 30, regWindow: 60, maxCover: 0.5, minPins: 2, topSlot: 5, regMinRuns: 5, estMinRuns: 2 };
+const BRANDS = [["dot & key", "Dot & Key", CAT], ["hyphen", "Hyphen", CAT], ["wishcare", "WishCare", CAT],
+  ["pilgrim", "Pilgrim", CAT], ["plum", "Plum", CAT]];
+const PINS = ["999991", "999992", "999993", "999994"];
+function sw(o) {
+  const r = Array(23).fill("");
+  r[1] = "App"; r[2] = o.kw || "sunscreen"; r[3] = o.region || "Delhi NCR"; r[5] = o.pin; r[6] = "Blinkit"; r[7] = CAT;
+  r[9] = String(o.slot); r[10] = o.product || o.brand + " Sunscreen"; r[11] = o.size === undefined ? "50 g" : o.size;
+  r[12] = o.price === undefined ? "300" : String(o.price); r[13] = r[12]; r[14] = o.ad ? "Y" : "N"; r[15] = "Y";
+  r[16] = o.brand; r[18] = o.read || "Complete"; r[21] = o.run; r[22] = [o.run, "Blinkit", o.pin, o.slot].join("|");
+  return r;
+}
+// One read: brands in slot order at one PIN of one run.
+function read(run, pin, brands, kw) { return brands.map((b, i) => sw({ run, pin, slot: i + 1, brand: b, kw })); }
+function sweepRunRow(id, planned, o = {}) {
+  return [id, "Sweep: " + (o.kw || "sunscreen"), "Delhi NCR", String(planned), String(o.done === undefined ? planned : o.done),
+    String(o.failed || 0), "Complete", "", o.status || "Complete"];
+}
+const day = (d) => `2026-${d} 10:00`;
+const pick = (entries, b) => entries.find((e) => e.brand === b);
+
+test("classify: Established needs coverage over the cap and EST_MIN_RUNS runs; underdog needs strong PINs", () => {
+  // Two runs x 4 PINs = 8 reads. Dot & Key everywhere at slot 1; Hyphen at slot 2 on two PINs (4/8 = 50%);
+  // WishCare once at slot 7 (no strong PIN); Pilgrim at slot 3 on one PIN only (1 strong PIN).
+  const rows = [];
+  for (const run of [day("12-01"), day("12-11")]) {
+    PINS.forEach((pin, i) => rows.push(...read(run, pin, ["Dot & Key", i < 2 ? "Hyphen" : "Plum", i === 0 ? "Pilgrim" : "Plum"])));
+  }
+  rows.push(sw({ run: day("12-11"), pin: PINS[0], slot: 7, brand: "WishCare" }));
+  const e = L.classifySweeps(rows, [sweepRunRow(day("12-01"), 4), sweepRunRow(day("12-11"), 4)], BRANDS, S);
+  assert.equal(pick(e, "Dot & Key").track, "Hero SKU");
+  assert.equal(pick(e, "Dot & Key").coverage, 1);
+  assert.equal(pick(e, "Hyphen").track, "Watch"); // 50% is an underdog, but 2 runs are not regular
+  assert.equal(pick(e, "Hyphen").regularity, "Not picked up regularly");
+  assert.equal(pick(e, "Hyphen").coverage, 0.5);
+  assert.equal(pick(e, "Hyphen").strongPins, 2);
+  assert.equal(pick(e, "WishCare"), undefined);
+  assert.equal(pick(e, "Pilgrim"), undefined); // strong at UD_MIN_PINS - 1 PINs
+  assert.equal(pick(e, "Dot & Key").updated, day("12-11"));
+
+  const one = L.classifySweeps(rows.filter((r) => r[21] === day("12-11")), [sweepRunRow(day("12-11"), 4)], BRANDS, S);
+  assert.equal(pick(one, "Dot & Key").track, "Watch"); // one run over the cap is not yet Established
+});
+
+test("classify: incomplete runs, Partial rows, marker and unknown brands are ignored", () => {
+  const rows = [...read(day("12-01"), PINS[0], ["Dot & Key"]), ...read(day("12-11"), PINS[0], ["Dot & Key"]),
+    ...read(day("12-12"), PINS[0], ["Hyphen"]), ...read(day("12-13"), PINS[0], ["Hyphen"]),
+    sw({ run: day("12-11"), pin: PINS[1], slot: 1, brand: "Pilgrim", read: "Partial" }),
+    sw({ run: day("12-01"), pin: PINS[0], slot: 2, brand: "(unmapped)" }),
+    sw({ run: day("12-11"), pin: PINS[0], slot: 2, brand: "(unmapped)" }),
+    sw({ run: day("12-11"), pin: PINS[0], slot: 3, brand: "Nobody Co" })];
+  const runs = [sweepRunRow(day("12-01"), 1), sweepRunRow(day("12-11"), 1), sweepRunRow(day("12-12"), 2, { done: 1, failed: 1 }),
+    sweepRunRow(day("12-13"), 1, { status: "Partial" })];
+  // A marker is ignored even when someone lists it on Brands (it is in every read here: 100% coverage, 2 runs).
+  const e = L.classifySweeps(rows, runs, BRANDS.concat([["(unmapped)", "(unmapped)", CAT]]), S);
+  assert.deepEqual(e.map((x) => x.brand), ["Dot & Key"]);
+  assert.equal(e[0].coverage, 1); // the Partial Pilgrim read at another PIN does not count as a read
+});
+
+// Hyphen strong (slot 1) at PINs 1-2 and absent at PINs 3-4 in each run: coverage 50%, 2 strong PINs.
+function underdogRuns(dates, kw) {
+  return dates.flatMap((d) => PINS.flatMap((pin, i) => read(day(d), pin, i < 2 ? ["Hyphen"] : ["Plum"], kw)));
+}
+
+test("classify: regularity level 1, level 2, neither, and the REG_WINDOW cut-off", () => {
+  const five = ["10-15", "10-25", "11-04", "11-14", "11-24"];
+  let rows = underdogRuns(five, "sunscreen");
+  let runs = five.map((d) => sweepRunRow(day(d), 4));
+  let h = pick(L.classifySweeps(rows, runs, BRANDS, S), "Hyphen");
+  assert.equal(h.track, "Scale");
+  assert.equal(h.regularity, "Regular: same keyword");
+
+  rows = underdogRuns(five.slice(0, 3), "sunscreen").concat(underdogRuns(five.slice(3), "face wash"));
+  runs = five.slice(0, 3).map((d) => sweepRunRow(day(d), 4)).concat(five.slice(3).map((d) => sweepRunRow(day(d), 4, { kw: "face wash" })));
+  h = L.classifySweeps(rows, runs, BRANDS, S).filter((x) => x.brand === "Hyphen");
+  assert.deepEqual(h.map((x) => [x.track, x.regularity]), [["Scale", "Regular: across keywords"]]);
+  assert.deepEqual(h[0].keywords, ["face wash", "sunscreen"]);
+
+  rows = underdogRuns(five.slice(1), "sunscreen");
+  runs = five.slice(1).map((d) => sweepRunRow(day(d), 4));
+  assert.equal(pick(L.classifySweeps(rows, runs, BRANDS, S), "Hyphen").track, "Watch"); // 4 runs
+
+  const late = ["09-20", "10-25", "11-04", "11-14", "11-24"]; // 09-20 is 65 days before 11-24
+  rows = underdogRuns(late, "sunscreen");
+  runs = late.map((d) => sweepRunRow(day(d), 4));
+  assert.equal(pick(L.classifySweeps(rows, runs, BRANDS, S), "Hyphen").regularity, "Not picked up regularly");
+});
+
+test("classify: Established under one keyword wins over Scale under another", () => {
+  const five = ["10-15", "10-25", "11-04", "11-14", "11-24"];
+  const rows = underdogRuns(five, "sunscreen")
+    .concat(["11-20", "11-25"].flatMap((d) => PINS.flatMap((pin) => read(day(d), pin, ["Hyphen"], "face wash"))));
+  const runs = five.map((d) => sweepRunRow(day(d), 4)).concat(["11-20", "11-25"].map((d) => sweepRunRow(day(d), 4, { kw: "face wash" })));
+  const h = L.classifySweeps(rows, runs, BRANDS, S).filter((x) => x.brand === "Hyphen");
+  assert.equal(h.length, 1);
+  assert.equal(h[0].track, "Hero SKU");
+  assert.deepEqual(h[0].keywords, ["face wash"]);
+  assert.equal(h[0].regularity, "Regular: same keyword"); // best level under any keyword
+  assert.deepEqual(L.sweepBrandRows(h), [["Hyphen", "Delhi NCR", "Hero SKU", "Regular: same keyword", "face wash", 1, 4,
+    day("11-25")]]);
+});

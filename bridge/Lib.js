@@ -432,6 +432,104 @@ function countLogs(rowsByTab, today) {
   return { todayCounts: todayCounts, runLogCounts: runLogCounts };
 }
 
+// ---- Sweep to Prospects (docs/superpowers/specs/2026-12-11-sweep-to-prospects-design.md) ----
+
+var LIB_TRACKS = ["Hero SKU", "Scale", "Watch"]; // precedence, highest first
+var LIB_MARKERS = ["(unmapped)", "(ambiguous)", "(check)"];
+
+// A brand that can be classified: on Brands and never a marker (even if someone lists a marker on Brands).
+function isRealBrand(known, b) { return !!known[b] && LIB_MARKERS.indexOf(b) < 0; }
+var LIB_REG_LABELS = ["Regular: same keyword", "Regular: across keywords", "Not picked up regularly"];
+
+function uniq(xs) {
+  var seen = {}, out = [];
+  xs.forEach(function (x) { if (!seen[x]) { seen[x] = true; out.push(x); } });
+  return out;
+}
+
+function maxOf(xs) { return xs.reduce(function (a, b) { return b > a ? b : a; }, -Infinity); }
+
+function dayNum(runId) {
+  var m = LIB_RUN_ID_RE.exec(runId);
+  return Date.UTC(+m[1], +m[2] - 1, +m[3]) / 86400000;
+}
+
+function readKey(x) { return x.run + "|" + x.pin; }
+
+// Regularity level (index into LIB_REG_LABELS) of brand b for keyword kw, over the region's REG_WINDOW rows.
+function regularityLevel(reg, b, kw, kwCat, s) {
+  function regularPins(rows) {
+    var runsAt = {};
+    rows.forEach(function (x) {
+      if (x.brand === b && x.slot <= s.topSlot) (runsAt[x.pin] = runsAt[x.pin] || {})[x.run] = true;
+    });
+    return Object.keys(runsAt).filter(function (p) { return Object.keys(runsAt[p]).length >= s.regMinRuns; }).length;
+  }
+  if (regularPins(reg.filter(function (x) { return x.kw === kw; })) >= s.minPins) return 0;
+  if (regularPins(reg.filter(function (x) { return x.cat === kwCat; })) >= s.minPins) return 1;
+  return 2;
+}
+
+function classifySweeps(sweepRows, runs, brands, s) {
+  var good = {}, known = {}, rows = [], out = [];
+  runs.forEach(function (r) {
+    var planned = Number(r[3]);
+    if (String(r[1]).indexOf("Sweep: ") === 0 && r[8] === "Complete" && planned > 0 &&
+        Number(r[4]) === planned && Number(r[5]) === 0) good[r[0]] = true;
+  });
+  brands.forEach(function (b) { if (b[1]) known[b[1]] = true; });
+  sweepRows.forEach(function (r) {
+    if (!good[r[21]] || r[18] !== "Complete" || !isRunId(r[21])) return;
+    rows.push({ kw: r[2], region: r[3], pin: String(r[5]), cat: r[7], slot: Number(r[9]), product: String(r[10]),
+      size: String(r[11]), price: r[12] === "" ? NaN : Number(r[12]), ad: r[14] === "Y", brand: String(r[16]),
+      run: r[21], day: dayNum(r[21]) });
+  });
+  uniq(rows.map(function (x) { return x.region; })).sort().forEach(function (region) {
+    var rr = rows.filter(function (x) { return x.region === region; });
+    var latest = maxOf(rr.map(function (x) { return x.day; }));
+    var updated = rr.map(function (x) { return x.run; }).sort().pop();
+    var reg = rr.filter(function (x) { return x.day > latest - s.regWindow; });
+    var perBrand = {};
+    uniq(rr.map(function (x) { return x.kw; })).sort().forEach(function (kw) {
+      var kr = rr.filter(function (x) { return x.kw === kw; });
+      var kLatest = maxOf(kr.map(function (x) { return x.day; }));
+      var win = kr.filter(function (x) { return x.day > kLatest - s.window; });
+      var reads = uniq(win.map(readKey)).length;
+      var runsN = uniq(win.map(function (x) { return x.run; })).length;
+      uniq(win.map(function (x) { return x.brand; })).forEach(function (b) {
+        if (!isRealBrand(known, b)) return;
+        var mine = win.filter(function (x) { return x.brand === b; });
+        var coverage = uniq(mine.map(readKey)).length / reads;
+        var strong = uniq(mine.filter(function (x) { return x.slot <= s.topSlot; }).map(function (x) { return x.pin; }));
+        var level = regularityLevel(reg, b, kw, kr[0].cat, s);
+        var track = coverage > s.maxCover ? (runsN >= s.estMinRuns ? "Hero SKU" : "Watch")
+          : strong.length >= s.minPins ? (level < 2 ? "Scale" : "Watch") : null;
+        if (track) (perBrand[b] = perBrand[b] || []).push({ kw: kw, track: track, level: level, coverage: coverage,
+          strong: strong, rows: win });
+      });
+    });
+    Object.keys(perBrand).sort().forEach(function (b) {
+      var es = perBrand[b];
+      var track = LIB_TRACKS.filter(function (t) { return es.some(function (e) { return e.track === t; }); })[0];
+      var top = es.filter(function (e) { return e.track === track; });
+      out.push({ brand: b, region: region, track: track,
+        regularity: LIB_REG_LABELS[Math.min.apply(null, es.map(function (e) { return e.level; }))],
+        keywords: top.map(function (e) { return e.kw; }),
+        coverage: maxOf(top.map(function (e) { return e.coverage; })),
+        strongPins: uniq([].concat.apply([], top.map(function (e) { return e.strong; }))).length,
+        updated: updated,
+        rows: [].concat.apply([], top.map(function (e) { return e.rows; })) });
+    });
+  });
+  return out;
+}
+
+function sweepBrandRows(entries) {
+  return entries.map(function (e) {
+    return [e.brand, e.region, e.track, e.regularity, e.keywords.join("; "), e.coverage, e.strongPins, e.updated];
+  });
+}
+
 if (typeof module !== "undefined") {
   module.exports = { LIB_TABS: LIB_TABS, LIB_READ_TABS: LIB_READ_TABS, LIB_LOG_TABS: LIB_LOG_TABS,
     compareHeaders: compareHeaders, isRunId: isRunId, colLetter: colLetter, colIndex: colIndex,
@@ -440,5 +538,6 @@ if (typeof module !== "undefined") {
     countLogs: countLogs,
     LIB_SETTINGS: LIB_SETTINGS, LIB_BASE_SETTINGS: LIB_BASE_SETTINGS, settingsProblems: settingsProblems,
     LIB_SWEEP_BRANDS_HEADERS: LIB_SWEEP_BRANDS_HEADERS, LIB_PROSPECT_SWEEP_HEADERS: LIB_PROSPECT_SWEEP_HEADERS,
-    isCompleteSweepRun: isCompleteSweepRun };
+    isCompleteSweepRun: isCompleteSweepRun,
+    classifySweeps: classifySweeps, sweepBrandRows: sweepBrandRows, LIB_REG_LABELS: LIB_REG_LABELS, LIB_TRACKS: LIB_TRACKS };
 }
