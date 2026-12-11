@@ -27,7 +27,7 @@
 
 - Modify `bridge/Lib.js`: settings list and check; Prospects schema to AU; Sweep Brands read tab; `classifySweeps`, `prefill`, `planProspects`, `prospectRanges` and helpers; exports.
 - Modify `bridge/test/lib.test.js`: tests for the above.
-- Modify `bridge/Code.js`: settings check through Lib; `readContextRows` to AU; `refreshLocked`, `refreshOp`, `dailyRefresh`, `installTrigger`; hook in `appendOp`; `refresh` op.
+- Modify `bridge/Code.js`: settings and sweep-column checks (refresh only); `prospectsTo` (Prospects to AU when present); `refreshLocked`, `refreshOp`, `dailyRefresh`, `installTrigger`; hook in `appendOp`; `refresh` op.
 - Modify `bridge/appsscript.json`: add the `script.scriptapp` scope (time-driven trigger).
 - Modify `scripts/bridge/smoke.sh`: `refresh` step.
 - Modify `bridge/README.md`: refresh op and trigger.
@@ -38,34 +38,39 @@
 ### Task 1: Settings check and schema registry
 
 **Files:**
-- Modify: `bridge/Lib.js` (registry near `LIB_READ_TABS`, new `settingsProblems`, exports)
+- Modify: `bridge/Lib.js` (registry near `LIB_READ_TABS`, new `settingsProblems`, `isCompleteSweepRun`, exports)
 - Test: `bridge/test/lib.test.js`
 
 **Interfaces:**
-- Produces: `LIB_SETTINGS` (array of `[name, a1]`), `settingsProblems(values) -> string[]` (values: object keyed by setting name), `LIB_SWEEP_BRANDS_HEADERS` (8 strings), `LIB_READ_TABS["Sweep Brands"]` `{headerRow: 1, lastCol: "H", headers}`, `LIB_READ_TABS["Prospects"]` now `lastCol: "AU"` with 47 headers.
+- Produces:
+  - `LIB_SETTINGS` (array of `[name, a1]`, all nine), `LIB_BASE_SETTINGS` (`["WINDOW", "DAILY_CAP", "TOPN"]`, the ones every request checks today), `settingsProblems(values, names) -> string[]` (values: object keyed by setting name; names: the settings to check).
+  - `LIB_PROSPECT_SWEEP_HEADERS` (the four AR-AU headers). `LIB_READ_TABS["Prospects"]` stays A-AQ (43 headers): appends and setup keep checking only those, so a missing sweep column can never refuse a sweep row (Codex plan review). The refresh checks AR-AU itself.
+  - `LIB_READ_TABS["Sweep Brands"]` `{headerRow: 1, lastCol: "H", headers}` and `LIB_SWEEP_BRANDS_HEADERS`. Sweep Brands is not added to the append's tab list; only the refresh checks it.
+  - `isCompleteSweepRun(runsRow) -> boolean`: Runs row (A-G as sent by the app) whose Prospects starts `Sweep: `, Planned > 0, Done = Planned, Failed = 0.
 
 - [ ] **Step 1: Write the failing tests**
 
-In `bridge/test/lib.test.js`, change the line `assert.equal(L.LIB_READ_TABS["Prospects"].headers.length, 43);` to `47`, then append:
+Append to `bridge/test/lib.test.js`:
 
 ```js
-test("Prospects gains the four sweep columns AR-AU; Sweep Brands is a read tab", () => {
-  const p = L.LIB_READ_TABS["Prospects"];
-  assert.equal(p.lastCol, "AU");
-  assert.deepEqual(p.headers.slice(43), ["Track (auto)", "Track override", "Regularity", "Sweep keywords"]);
+test("sweep columns AR-AU and Sweep Brands are known to the refresh only", () => {
+  assert.equal(L.LIB_READ_TABS["Prospects"].headers.length, 43); // appends and setup still check A-AQ only
+  assert.deepEqual(L.LIB_PROSPECT_SWEEP_HEADERS, ["Track (auto)", "Track override", "Regularity", "Sweep keywords"]);
   assert.deepEqual(L.LIB_READ_TABS["Sweep Brands"], { headerRow: 1, lastCol: "H",
     headers: ["Brand", "Region", "Track (auto)", "Regularity", "Keywords", "Coverage", "Strong PINs", "Updated"] });
 });
 
 const GOOD_SETTINGS = { WINDOW: 30, DAILY_CAP: 100, TOPN: 10, UD_MAX_COVER: 0.5, UD_MIN_PINS: 2, UD_TOP_SLOT: 5,
   REG_WINDOW: 60, REG_MIN_RUNS: 5, EST_MIN_RUNS: 2 };
+const ALL_NAMES = Object.keys(GOOD_SETTINGS);
 
-test("settingsProblems: defaults pass; each rule reports its setting", () => {
-  assert.deepEqual(L.settingsProblems(GOOD_SETTINGS), []);
-  assert.deepEqual(L.LIB_SETTINGS.map((s) => s[0]), Object.keys(GOOD_SETTINGS));
+test("settingsProblems: defaults pass; each rule reports its setting; base check ignores sweep settings", () => {
+  assert.deepEqual(L.settingsProblems(GOOD_SETTINGS, ALL_NAMES), []);
+  assert.deepEqual(L.LIB_SETTINGS.map((s) => s[0]), ALL_NAMES);
+  assert.deepEqual(L.LIB_BASE_SETTINGS, ["WINDOW", "DAILY_CAP", "TOPN"]);
   assert.deepEqual(L.LIB_SETTINGS.find((s) => s[0] === "UD_MAX_COVER"), ["UD_MAX_COVER", "B65"]);
   assert.deepEqual(L.LIB_SETTINGS.find((s) => s[0] === "EST_MIN_RUNS"), ["EST_MIN_RUNS", "B70"]);
-  const bad = (o) => L.settingsProblems(Object.assign({}, GOOD_SETTINGS, o));
+  const bad = (o) => L.settingsProblems(Object.assign({}, GOOD_SETTINGS, o), ALL_NAMES);
   assert.deepEqual(bad({ REG_WINDOW: "" }), ["REG_WINDOW must be a positive number"]);
   assert.deepEqual(bad({ UD_MIN_PINS: 0 }), ["UD_MIN_PINS must be a positive number"]);
   assert.deepEqual(bad({ UD_TOP_SLOT: 2.5 }), ["UD_TOP_SLOT must be a whole number"]);
@@ -73,20 +78,28 @@ test("settingsProblems: defaults pass; each rule reports its setting", () => {
   assert.deepEqual(bad({ UD_MAX_COVER: 1.2 }), ["UD_MAX_COVER must be at most 100%"]);
   assert.deepEqual(bad({ UD_TOP_SLOT: 11 }), ["UD_TOP_SLOT must not exceed TOPN"]);
   assert.deepEqual(bad({ WINDOW: 30.5 }), []); // WINDOW and DAILY_CAP keep today's rule: positive only
+  assert.deepEqual(L.settingsProblems({ WINDOW: 30, DAILY_CAP: 100, TOPN: 10 }, L.LIB_BASE_SETTINGS), []);
+});
+
+test("isCompleteSweepRun: only a sweep run with Done = Planned and no failures", () => {
+  assert.equal(L.isCompleteSweepRun(["2026-12-11 14:56", "Sweep: sunscreen", "Delhi NCR", 6, 6, 0, "Complete"]), true);
+  assert.equal(L.isCompleteSweepRun(["2026-12-11 14:56", "Sweep: sunscreen", "Delhi NCR", 6, 5, 1, "Complete"]), false);
+  assert.equal(L.isCompleteSweepRun(["2026-12-11 14:56", "Sweep: sunscreen", "Delhi NCR", 0, 0, 0, "Complete"]), false);
+  assert.equal(L.isCompleteSweepRun(["2026-12-11 14:56", "Test: Fixture Co (fictional)", "Delhi NCR", 6, 6, 0, "Complete"]), false);
 });
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
 
 Run: `node --test bridge/test/lib.test.js`
-Expected: FAIL (`47 !== 43`, `L.settingsProblems is not a function`).
+Expected: FAIL (`L.LIB_PROSPECT_SWEEP_HEADERS` undefined, `L.settingsProblems is not a function`).
 
 - [ ] **Step 3: Implement**
 
-In `bridge/Lib.js`, append to the Prospects `headers` array (after `"Competitor SKU 5 Blinkit link"`): `"Track (auto)", "Track override", "Regularity", "Sweep keywords"`, and change its `lastCol: "AQ"` to `lastCol: "AU"`. After the `"Brands"` entry of `LIB_READ_TABS`, add:
+In `bridge/Lib.js`, after the `"Brands"` entry of `LIB_READ_TABS`, add:
 
 ```js
-  // Written by the bridge's sweep-to-Prospects refresh (sweep-to-prospects spec 4); hidden.
+  // Written by the bridge's sweep-to-Prospects refresh (sweep-to-prospects spec 4); hidden. Checked by the refresh only.
   "Sweep Brands": {
     headerRow: 1, lastCol: "H",
     headers: ["Brand", "Region", "Track (auto)", "Regularity", "Keywords", "Coverage", "Strong PINs", "Updated"]
@@ -97,39 +110,49 @@ Below `LIB_READ_TABS`, add:
 
 ```js
 var LIB_SWEEP_BRANDS_HEADERS = LIB_READ_TABS["Sweep Brands"].headers;
+// Prospects AR-AU (row 4). Not part of LIB_READ_TABS["Prospects"], so appends never depend on them.
+var LIB_PROSPECT_SWEEP_HEADERS = ["Track (auto)", "Track override", "Regularity", "Sweep keywords"];
 
 // Named settings on Start Here and their cells. WINDOW and DAILY_CAP need only be positive (today's rule).
 var LIB_SETTINGS = [["WINDOW", "B61"], ["DAILY_CAP", "B62"], ["TOPN", "B31"], ["UD_MAX_COVER", "B65"],
   ["UD_MIN_PINS", "B66"], ["UD_TOP_SLOT", "B67"], ["REG_WINDOW", "B68"], ["REG_MIN_RUNS", "B69"], ["EST_MIN_RUNS", "B70"]];
+var LIB_BASE_SETTINGS = ["WINDOW", "DAILY_CAP", "TOPN"];
 var LIB_WHOLE_SETTINGS = ["TOPN", "UD_MIN_PINS", "UD_TOP_SLOT", "REG_WINDOW", "REG_MIN_RUNS", "EST_MIN_RUNS"];
 
-function settingsProblems(v) {
+function settingsProblems(v, names) {
   var out = [];
-  LIB_SETTINGS.forEach(function (p) {
-    var n = p[0], x = v[n];
+  names.forEach(function (n) {
+    var x = v[n];
     if (!(typeof x === "number" && x > 0)) out.push(n + " must be a positive number");
     else if (LIB_WHOLE_SETTINGS.indexOf(n) >= 0 && !Number.isInteger(x)) out.push(n + " must be a whole number");
   });
-  if (typeof v.UD_MAX_COVER === "number" && v.UD_MAX_COVER > 1) out.push("UD_MAX_COVER must be at most 100%");
-  if (typeof v.UD_TOP_SLOT === "number" && typeof v.TOPN === "number" && v.UD_TOP_SLOT > v.TOPN) {
-    out.push("UD_TOP_SLOT must not exceed TOPN");
+  if (names.indexOf("UD_MAX_COVER") >= 0 && typeof v.UD_MAX_COVER === "number" && v.UD_MAX_COVER > 1) {
+    out.push("UD_MAX_COVER must be at most 100%");
   }
+  if (names.indexOf("UD_TOP_SLOT") >= 0 && typeof v.UD_TOP_SLOT === "number" && typeof v.TOPN === "number" &&
+      v.UD_TOP_SLOT > v.TOPN) out.push("UD_TOP_SLOT must not exceed TOPN");
   return out;
+}
+
+// A Runs row (as the app sends it) that closes a complete sweep: the bridge refreshes Prospects after it.
+function isCompleteSweepRun(r) {
+  var planned = Number(r[3]);
+  return String(r[1]).indexOf("Sweep: ") === 0 && planned > 0 && Number(r[4]) === planned && Number(r[5]) === 0;
 }
 ```
 
-Add to `module.exports`: `LIB_SETTINGS: LIB_SETTINGS, settingsProblems: settingsProblems, LIB_SWEEP_BRANDS_HEADERS: LIB_SWEEP_BRANDS_HEADERS`.
+Add to `module.exports`: `LIB_SETTINGS: LIB_SETTINGS, LIB_BASE_SETTINGS: LIB_BASE_SETTINGS, settingsProblems: settingsProblems, LIB_SWEEP_BRANDS_HEADERS: LIB_SWEEP_BRANDS_HEADERS, LIB_PROSPECT_SWEEP_HEADERS: LIB_PROSPECT_SWEEP_HEADERS, isCompleteSweepRun: isCompleteSweepRun`.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
 Run: `node --test bridge/test/lib.test.js`
-Expected: all pass (31 existing + 2 new = 33).
+Expected: all pass (31 existing + 3 new = 34).
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add bridge/Lib.js bridge/test/lib.test.js
-git commit -m "Bridge: sweep-to-Prospects settings check, Prospects to AU, Sweep Brands tab"
+git commit -m "Bridge: sweep-to-Prospects settings check, sweep columns, Sweep Brands tab, complete-sweep test"
 ```
 
 ---
@@ -203,11 +226,13 @@ test("classify: incomplete runs, Partial rows, marker and unknown brands are ign
   const rows = [...read(day("12-01"), PINS[0], ["Dot & Key"]), ...read(day("12-11"), PINS[0], ["Dot & Key"]),
     ...read(day("12-12"), PINS[0], ["Hyphen"]), ...read(day("12-13"), PINS[0], ["Hyphen"]),
     sw({ run: day("12-11"), pin: PINS[1], slot: 1, brand: "Pilgrim", read: "Partial" }),
+    sw({ run: day("12-01"), pin: PINS[0], slot: 2, brand: "(unmapped)" }),
     sw({ run: day("12-11"), pin: PINS[0], slot: 2, brand: "(unmapped)" }),
     sw({ run: day("12-11"), pin: PINS[0], slot: 3, brand: "Nobody Co" })];
   const runs = [sweepRunRow(day("12-01"), 1), sweepRunRow(day("12-11"), 1), sweepRunRow(day("12-12"), 2, { done: 1, failed: 1 }),
     sweepRunRow(day("12-13"), 1, { status: "Partial" })];
-  const e = L.classifySweeps(rows, runs, BRANDS, S);
+  // A marker is ignored even when someone lists it on Brands (it is in every read here: 100% coverage, 2 runs).
+  const e = L.classifySweeps(rows, runs, BRANDS.concat([["(unmapped)", "(unmapped)", CAT]]), S);
   assert.deepEqual(e.map((x) => x.brand), ["Dot & Key"]);
   assert.equal(e[0].coverage, 1); // the Partial Pilgrim read at another PIN does not count as a read
 });
@@ -269,6 +294,10 @@ In `bridge/Lib.js`, before the `if (typeof module !== "undefined")` block, add:
 // ---- Sweep to Prospects (docs/superpowers/specs/2026-12-11-sweep-to-prospects-design.md) ----
 
 var LIB_TRACKS = ["Hero SKU", "Scale", "Watch"]; // precedence, highest first
+var LIB_MARKERS = ["(unmapped)", "(ambiguous)", "(check)"];
+
+// A brand that can be classified: on Brands and never a marker (even if someone lists a marker on Brands).
+function isRealBrand(known, b) { return !!known[b] && LIB_MARKERS.indexOf(b) < 0; }
 var LIB_REG_LABELS = ["Regular: same keyword", "Regular: across keywords", "Not picked up regularly"];
 
 function uniq(xs) {
@@ -327,7 +356,7 @@ function classifySweeps(sweepRows, runs, brands, s) {
       var reads = uniq(win.map(readKey)).length;
       var runsN = uniq(win.map(function (x) { return x.run; })).length;
       uniq(win.map(function (x) { return x.brand; })).forEach(function (b) {
-        if (!known[b]) return; // markers and brands with no Brands row
+        if (!isRealBrand(known, b)) return;
         var mine = win.filter(function (x) { return x.brand === b; });
         var coverage = uniq(mine.map(readKey)).length / reads;
         var strong = uniq(mine.filter(function (x) { return x.slot <= s.topSlot; }).map(function (x) { return x.pin; }));
@@ -366,7 +395,7 @@ Add to `module.exports`: `classifySweeps: classifySweeps, sweepBrandRows: sweepB
 - [ ] **Step 4: Run tests to verify they pass**
 
 Run: `node --test bridge/test/lib.test.js`
-Expected: all pass (37).
+Expected: all pass (38).
 
 - [ ] **Step 5: Commit**
 
@@ -520,7 +549,7 @@ function prefill(e, brands) {
   var mine = median(own.map(function (x) { return x.price; }));
   var shared = {}, prices = {};
   e.rows.forEach(function (x) {
-    if (x.brand === e.brand || !known[x.brand]) return;
+    if (x.brand === e.brand || !isRealBrand(known, x.brand)) return;
     (prices[x.brand] = prices[x.brand] || []).push(x.price);
     if (ownReads[readKey(x)]) (shared[x.brand] = shared[x.brand] || {})[readKey(x)] = true;
   });
@@ -624,7 +653,7 @@ Add to `module.exports`: `prefill: prefill, planProspects: planProspects, prospe
 - [ ] **Step 4: Run tests to verify they pass**
 
 Run: `node --test bridge/test/lib.test.js`
-Expected: all pass (42).
+Expected: all pass (43).
 
 - [ ] **Step 5: Commit**
 
@@ -644,14 +673,14 @@ git commit -m "Bridge: plan Prospects rows from sweep classification (prefill, b
 - Modify: `bridge/README.md`
 
 **Interfaces:**
-- Consumes: `LIB_SETTINGS`, `settingsProblems`, `classifySweeps`, `sweepBrandRows`, `planProspects`, `prospectRanges`, `lastFilledRow` (Lib).
+- Consumes: `LIB_SETTINGS`, `LIB_BASE_SETTINGS`, `settingsProblems`, `LIB_PROSPECT_SWEEP_HEADERS`, `isCompleteSweepRun`, `compareHeaders`, `classifySweeps`, `sweepBrandRows`, `planProspects`, `prospectRanges`, `lastFilledRow` (Lib).
 - Produces: request `{"op":"refresh"}` → `{ok: true, added: string[], updated: string[] (A1 cells), brands: number}` or an error object; Runs append reply gains `warning` (string) when the refresh after it failed; Apps Script functions `dailyRefresh()` and `installTrigger()`.
 
-No node test covers Code.js (it calls Apps Script services); Task 6 verifies it against the live sheet.
+No node test covers Code.js (it calls Apps Script services); its decisions are in Lib (tested), and Task 6 verifies the wiring against the live sheet, including the after-sweep hook on the next real sweep.
 
-- [ ] **Step 1: Settings check through Lib**
+- [ ] **Step 1: Settings and sweep-column checks, refresh only for the new ones**
 
-In `bridge/Code.js` `schemaProblems`, replace the block
+In `bridge/Code.js`, change `function schemaProblems(ss, tabs) {` to `function schemaProblems(ss, tabs, refresh) {` (existing callers pass two arguments, so `refresh` is `undefined` for setup and append, which keep today's checks). Replace the block
 
 ```js
   [["WINDOW", "B61"], ["DAILY_CAP", "B62"], ["TOPN", "B31"]].forEach(function (p) {
@@ -665,22 +694,48 @@ In `bridge/Code.js` `schemaProblems`, replace the block
 with
 
 ```js
+  // Setup and append check only the base settings; the refresh also checks its own (Codex plan review:
+  // a missing sweep setting or column must never refuse a sweep row).
+  var names = refresh ? LIB_SETTINGS.map(function (p) { return p[0]; }) : LIB_BASE_SETTINGS;
   var values = {}, placed = true;
   LIB_SETTINGS.forEach(function (p) {
-    var n = p[0], want = p[1], rg = ss.getRangeByName(n);
+    var n = p[0], want = p[1];
+    if (names.indexOf(n) < 0) return;
+    var rg = ss.getRangeByName(n);
     if (!rg || rg.getSheet().getName() !== "Start Here" || rg.getA1Notation() !== want) {
       schema.push(n + " must point to 'Start Here'!" + want);
       placed = false;
     } else values[n] = rg.getValue();
   });
-  if (placed) schema = schema.concat(settingsProblems(values));
+  if (placed) schema = schema.concat(settingsProblems(values, names));
+  if (refresh) {
+    var pr = ss.getSheetByName("Prospects"), first = colIndex("AR");
+    if (pr && pr.getMaxColumns() < first + LIB_PROSPECT_SWEEP_HEADERS.length) {
+      headers["Prospects AR-AU"] = [{ col: "AR", expected: "columns AR-AU", actual: "missing" }];
+    } else if (pr) {
+      var diff = compareHeaders(LIB_PROSPECT_SWEEP_HEADERS, pr.getRange("AR4:AU4").getDisplayValues()[0]);
+      if (diff.length) headers["Prospects AR-AU"] = diff.map(function (d) {
+        return { col: colLetter(first + colIndex(d.col)), expected: d.expected, actual: d.actual };
+      });
+    }
+  }
 ```
 
-- [ ] **Step 2: Read the new columns and tab**
+- [ ] **Step 2: Read Prospects to AU when the columns exist**
 
-In `bridge/Code.js`:
-- In `ALL_TABS`, append `"Sweep Brands"` after `"Brands"`.
-- In `readContextRows`, change `prospects: from(pr, 5, "AQ")` to `prospects: from(pr, 5, "AU")`.
+In `bridge/Code.js` `readContextRows`, replace `prospects: from(pr, 5, "AQ")` with `prospects: prospectsTo(pr, "AU")` and add above `readContextRows`:
+
+```js
+// Prospects rows from row 5, as wide as the sheet allows up to lastCol, padded with "" (before the sweep columns
+// exist the sheet stops at AQ, and appends must keep working).
+function prospectsTo(pr, lastCol) {
+  var n = pr.getLastRow() - 4, want = colIndex(lastCol) + 1, w = Math.min(pr.getMaxColumns(), want);
+  if (n < 1) return [];
+  return pr.getRange(5, 1, n, w).getDisplayValues().map(function (r) { while (r.length < want) r.push(""); return r; });
+}
+```
+
+`ALL_TABS` is unchanged (Sweep Brands is not in it; the refresh adds it to its own check).
 
 - [ ] **Step 3: Add the refresh**
 
@@ -692,8 +747,9 @@ Append to `bridge/Code.js`:
 function setting(ss, name) { return ss.getRangeByName(name).getValue(); }
 
 // Recalculates Sweep Brands and makes Prospects match. Caller holds the script lock. Safe to run any number of times.
+// The script is bound to the sheet, so SpreadsheetApp.getActive() is that sheet in web app and trigger runs alike.
 function refreshLocked(ss) {
-  var bad = schemaProblems(ss, ALL_TABS);
+  var bad = schemaProblems(ss, ALL_TABS.concat(["Sweep Brands"]), true);
   if (bad) return bad;
   SpreadsheetApp.flush(); // a Runs row just written must show its Status (auto)
   var sweep = readAll(sheetOf(ss, "Sweep Log"), "W").slice(1);
@@ -704,17 +760,24 @@ function refreshLocked(ss) {
     estMinRuns: setting(ss, "EST_MIN_RUNS") };
   var entries = classifySweeps(sweep, runs, c.brands, s);
   var plan = planProspects(c.prospects, entries, c.brands);
+  var pr = sheetOf(ss, "Prospects");
   var data = plan.updates.map(function (u) { return { range: "'Prospects'!" + u.col + u.row, values: [[u.value]] }; });
   if (plan.appends.length) {
-    var start = 5 + lastFilledRow(c.prospects.map(function (r) { return [r[0]]; }));
-    var pr = sheetOf(ss, "Prospects"), end = start + plan.appends.length - 1;
+    // After the last row with anything in it (formula cells show "" on empty rows), not just the last Brand.
+    var start = 5 + lastFilledRow(c.prospects), end = start + plan.appends.length - 1;
     if (end > pr.getMaxRows()) return { ok: false, error: "schema_broken", details: ["Prospects needs rows up to " + end] };
     data = data.concat(prospectRanges(start, plan.appends));
   }
-  var sb = sheetOf(ss, "Sweep Brands"), out = sweepBrandRows(entries);
-  if (sb.getLastRow() > 1) sb.getRange(2, 1, sb.getLastRow() - 1, 8).clearContent();
+  // The script lock does not stop a person or the connector editing Prospects meanwhile: if anything changed since
+  // the read, write nothing; the next sweep or the daily trigger runs the refresh again.
+  if (JSON.stringify(prospectsTo(pr, "AU")) !== JSON.stringify(c.prospects)) {
+    return { ok: false, error: "busy", details: "Prospects changed during the refresh; it will run again" };
+  }
+  var sb = sheetOf(ss, "Sweep Brands"), out = sweepBrandRows(entries), oldLast = sb.getLastRow();
   if (out.length) data.push({ range: "'Sweep Brands'!A2:H" + (out.length + 1), values: out });
   if (data.length) Sheets.Spreadsheets.Values.batchUpdate({ valueInputOption: "RAW", data: data }, ss.getId());
+  // Only after the new rows are in: clear rows left over from a longer previous list.
+  if (oldLast > out.length + 1) sb.getRange(out.length + 2, 1, oldLast - out.length - 1, 8).clearContent();
   return { ok: true, added: plan.added, updated: plan.updates.map(function (u) { return u.col + u.row; }), brands: out.length };
 }
 
@@ -737,8 +800,6 @@ function installTrigger() {
   });
   ScriptApp.newTrigger("dailyRefresh").timeBased().everyDays(1).atHour(6).create();
 }
-
-function isCompleteSweepRun(r) { return String(r[1]).indexOf("Sweep: ") === 0 && Number(r[4]) === Number(r[3]) && Number(r[5]) === 0; }
 ```
 
 - [ ] **Step 4: Call it after a complete sweep Runs row, and expose the op**
@@ -806,7 +867,7 @@ In `bridge/README.md`, append:
 - [ ] **Step 8: Check Lib still loads and tests pass**
 
 Run: `node --test bridge/test/lib.test.js && node -e "require('./bridge/Lib.js')"`
-Expected: all pass (42), no error.
+Expected: all pass (43), no error.
 
 - [ ] **Step 9: Commit**
 
@@ -819,7 +880,7 @@ git commit -m "Bridge: refresh op, after-sweep hook and daily trigger for sweep-
 
 ### Task 5: Sheet changes (connector)
 
-Done with the Google Sheets connector on the live sheet (ID from the session, never committed). Must be finished before Task 6's push: the new schema check refuses every request until these exist.
+Done with the Google Sheets connector on the live sheet (ID from the session, never committed). Finish before Task 6: until these exist the refresh refuses with `headers_mismatch` or `schema_broken` (appends and setup are not affected).
 
 **Files:** none in the repo.
 
@@ -883,7 +944,7 @@ Copy the grey section-row format from the previous section row ("Category sweep 
 - [ ] **Step 1: Tests**
 
 Run: `node --test bridge/test/lib.test.js`
-Expected: 42 pass, 0 fail.
+Expected: 43 pass, 0 fail.
 
 - [ ] **Step 2: Push and redeploy keeping the URL**
 
@@ -907,7 +968,11 @@ Expected: `PASS ok` for setup; `PASS ok` then `PASS ok` with `added` and `update
 
 Read `'Sweep Brands'!A1:H40`, `Prospects!A4:C40`, `Prospects!AR4:AU40`, `'Sweep Board'!A12:O30`. With today's data (sunscreen runs of 2026-12-07 02:54 and 2026-12-11 14:56: 2 runs, 8 reads), expect: brands seen in more than 4 of the 8 reads have Track `Hero SKU` and were appended to Prospects with Status `Added from sweep`, hero SKUs and competitors filled; no `Scale` brands yet (regularity needs 5 runs); underdogs show `Watch` on Sweep Brands and the Sweep Board; rows 5 and 6 (example, Test) unchanged. Report the added brands to the owner.
 
-- [ ] **Step 6: Commit any fixes, then hand back**
+- [ ] **Step 6: The after-sweep hook on the next real sweep**
+
+After the owner's next complete sweep (day 2, `face wash`), read `'Sweep Brands'!H2:H3` and confirm Updated is that sweep's Run ID, and open the script editor's Executions page: the `doPost` run for the Runs append shows no `prospects refresh` error. If it does, fix, push, redeploy, and call `{"op":"refresh"}` once to repair.
+
+- [ ] **Step 7: Commit any fixes, then hand back**
 
 If a step needed a fix, commit it with a message naming the failing step. Then report: commits, test count, smoke result, brands added.
 
