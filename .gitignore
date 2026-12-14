@@ -8,3 +8,10 @@ android/.idea/
 android/.kotlin/
 bridge/.clasp.json
 bridge/.env
+
+# blinkit scraper outputs and caches
+scrape/response_*
+scrape/pin_geocode_cache.json
+scrape/raw_response_model (1).py
+__pycache__/
+.DS_Store
