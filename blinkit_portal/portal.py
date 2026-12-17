@@ -7,12 +7,14 @@ On Render: PORT is set by the platform; PORTAL_PASSWORD is required (HTTP Basic 
 import base64
 import csv
 import hmac
+import io
 import json
 import os
 import re
 import shlex
 import subprocess
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -26,6 +28,13 @@ HOST = "0.0.0.0" if "PORT" in os.environ else "127.0.0.1"
 PASSWORD = os.environ.get("PORTAL_PASSWORD", "")
 FILE_RE = re.compile(r"^response_[A-Za-z0-9_.\-]+\.(json|txt|csv)$")
 TYPES = {"json": "application/json", "txt": "text/plain", "csv": "text/csv"}
+sys.path.insert(0, str(SCRIPT.parent))
+import httpx  # noqa: E402
+import scheduled_sweep as sweep  # noqa: E402
+from raw_response_model import COLUMNS  # noqa: E402
+
+SWEEP_SCRIPT = SCRIPT.parent / "scheduled_sweep.py"
+SWEEP_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}_\d{6}|all)\.(csv|json)$")
 
 PAGE = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Blinkit search runner</title>
@@ -57,6 +66,13 @@ PAGE = """<!DOCTYPE html>
  td.num{text-align:right;font-variant-numeric:tabular-nums}
  tr:hover td{background:#f7fbf8}
  details{margin-top:1rem}summary{cursor:pointer;color:#555}
+ h2.sec{font-size:1.2rem;margin:2.5rem 0 .8rem;padding-top:1rem;border-top:1px solid #ddd}
+ .mini{padding:.2rem .6rem;font-weight:400;background:#666;margin:0 .3rem}
+ .checks{display:flex;flex-wrap:wrap;gap:.3rem 1rem;margin:.4rem 0;align-items:center}
+ .checks label{flex-direction:row;gap:.3rem;color:#1d1d1f;font-size:.85rem}
+ .times span{display:inline-flex;align-items:center;margin:.2rem .6rem .2rem 0}
+ .times input{margin:0}
+ select{font:inherit;padding:.3rem;border-radius:6px}
 </style></head><body>
 <h1>Blinkit search runner</h1>
 <form id="f">
@@ -77,6 +93,8 @@ PAGE = """<!DOCTYPE html>
  <button id="go">Run</button>
 </form>
 <div id="result"></div>
+<h2 class="sec">Schedule</h2>
+<div id="sched"><p>Loading…</p></div>
 <script>
 const f = document.getElementById('f'), go = document.getElementById('go'), out = document.getElementById('result');
 function el(tag, text, cls){const e=document.createElement(tag); if(text!==undefined) e.textContent=text; if(cls) e.className=cls; return e;}
@@ -138,6 +156,109 @@ f.addEventListener('submit', async (ev) => {
     out.replaceChildren(el('p', 'Request failed: ' + e, 'bad'));
   } finally { go.disabled = false; go.textContent = 'Run'; }
 });
+const sched = document.getElementById('sched');
+let S = null, note = null;
+async function api(path, body) {
+  const opt = body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)};
+  const r = await fetch(path, opt), d = await r.json();
+  if (!r.ok || d.error) throw new Error(d.error || ('HTTP ' + r.status));
+  return d;
+}
+function say(text, ok) { note.textContent = text; note.className = ok ? 'ok' : 'bad'; }
+async function loadSched() {
+  try { S = await api('/schedule'); drawSched(); }
+  catch (e) { sched.replaceChildren(el('p', 'Schedule unavailable: ' + e.message, 'bad')); }
+}
+function inp(type, value, attrs) { const i = el('input'); i.type = type; i.value = value; Object.assign(i, attrs || {}); return i; }
+function field(label, input) { const l = el('label', label); l.append(input); return l; }
+function btn(text, cls) { const b = el('button', text, cls); b.type = 'button'; return b; }
+function checks(title, items, key, label, group, excluded) {
+  const fs = el('fieldset'); fs.append(el('legend', title));
+  const groups = {};
+  items.forEach(it => (groups[it[group]] ||= []).push(it));
+  Object.entries(groups).forEach(([g, list]) => {
+    const d = el('div', undefined, 'checks'); d.append(el('strong', g));
+    list.forEach(it => {
+      const cb = inp('checkbox', ''); cb.checked = !excluded.includes(it[key]); cb.dataset.kind = key; cb.dataset.key = it[key];
+      const l = el('label'); l.append(cb, label(it)); d.append(l);
+    });
+    fs.append(d);
+  });
+  return fs;
+}
+function drawSched(msg, ok) {
+  const c = S.config, parts = [];
+  note = el('p'); if (msg) say(msg, ok); parts.push(note);
+  if (S.sheet_error) parts.push(el('p', S.sheet_error, 'bad'));
+  if (S.tripped) {
+    const p = el('p', `Stopped after repeated failures at ${S.tripped.at}: ${S.tripped.error} `, 'bad');
+    const b = btn('Resume'); b.onclick = async () => { try { S = await api('/schedule/resume', {}); drawSched('Resumed.', true); } catch (e) { say(e.message); } };
+    p.append(b); parts.push(p);
+  }
+  const next = S.plan ? Object.values(S.plan.slots).filter(s => s.status === 'planned').map(s => s.start).sort()[0] : null;
+  parts.push(el('p', [c.enabled ? 'Schedule is on.' : 'Schedule is off.',
+    S.running ? `Running since ${S.running.since} (PID ${S.running.pid}).` : '',
+    S.pause_until ? `Paused until ${S.pause_until}.` : '',
+    next ? `Next planned run: ${next}.` : '',
+    `Blinkit requests today: ${S.requests_today} of ${c.daily_request_cap}.`].filter(Boolean).join(' ')));
+
+  const f = el('form');
+  const on = inp('checkbox', ''); on.checked = c.enabled;
+  const onl = el('label'); onl.style.flexDirection = 'row'; onl.style.gap = '.4rem'; onl.append(on, 'Schedule on');
+  const kpr = inp('number', c.keywords_per_run, {min: 1, max: 10, required: true});
+  const delay = inp('number', c.max_delay_min, {min: 0, max: 180, required: true});
+  const cap = inp('number', c.daily_request_cap, {min: 1, max: 500, required: true});
+  const g = el('div', undefined, 'grid');
+  g.append(onl, field('Keywords per run', kpr), field('Max random delay (minutes)', delay), field('Daily Blinkit request ceiling', cap));
+  const tbox = el('div', undefined, 'times');
+  const addTime = v => { const row = el('span'), t = inp('time', v, {required: true}), x = btn('Remove', 'mini');
+    x.onclick = () => row.remove(); row.append(t, x); tbox.append(row); };
+  c.run_times.forEach(addTime);
+  const add = btn('Add time', 'mini'); add.onclick = () => addTime('12:00');
+  const fs = el('fieldset'); fs.append(el('legend', 'Settings'), g, el('p', 'Run times (India time):', 'hint'), tbox, add);
+  f.append(fs);
+  if (S.sheet) {
+    f.append(checks(`PINs (${S.sheet.pins.length})`, S.sheet.pins, 'pin', p => `${p.pin} ${p.area}`, 'region', c.exclude_pins));
+    f.append(checks(`Keywords (${S.sheet.keywords.length})`, S.sheet.keywords, 'keyword', k => k.keyword, 'category', c.exclude_keywords));
+  }
+  const save = el('button', 'Save'), runNow = btn('Run now'), reload = btn('Reload from sheet', 'mini');
+  f.append(save, ' ', runNow, ' ', reload);
+  f.onsubmit = async ev => {
+    ev.preventDefault();
+    const ex = kind => [...f.querySelectorAll(`input[data-kind="${kind}"]`)].filter(x => !x.checked).map(x => x.dataset.key);
+    const body = {enabled: on.checked, keywords_per_run: kpr.value, max_delay_min: delay.value, daily_request_cap: cap.value,
+      run_times: [...tbox.querySelectorAll('input')].map(i => i.value),
+      exclude_pins: S.sheet ? ex('pin') : c.exclude_pins, exclude_keywords: S.sheet ? ex('keyword') : c.exclude_keywords};
+    try { S = await api('/schedule', body); drawSched('Saved.', true); } catch (e) { say('Not saved: ' + e.message); }
+  };
+  runNow.onclick = async () => {
+    try { await api('/schedule/run', {}); say('Started. Each keyword takes about 25 minutes; reload the page to follow it.', true); setTimeout(loadSched, 3000); }
+    catch (e) { say(e.message); }
+  };
+  reload.onclick = async () => { try { S = await api('/schedule/reload', {}); drawSched('Reloaded from the sheet.', true); } catch (e) { say(e.message); } };
+  parts.push(f);
+
+  const kind = el('select'); ['csv', 'json'].forEach(k => { const o = el('option', k.toUpperCase()); o.value = k; kind.append(o); });
+  const dl = name => { location.href = `/sweeps/${encodeURIComponent(name)}.${kind.value}`; };
+  const all = btn('Download all', 'mini'); all.onclick = () => dl('all');
+  const bar = el('div', undefined, 'tbar'); bar.append('File type:', kind, all);
+  parts.push(el('h2', `Runs (${S.runs.length})`), bar);
+  if (S.runs.length) {
+    const t = el('table'), hr = el('tr'), tbody = el('tbody');
+    ['Run', 'Status', 'Keywords', 'PINs', 'Rows', 'Requests', 'Left out / error', ''].forEach(h => hr.append(el('th', h)));
+    S.runs.forEach(r => {
+      const tr = el('tr');
+      [r.run_id, r.status, r.keywords.join(', '), r.pins, r.rows, `${r.blinkit_requests} Blinkit + ${r.nominatim_requests} geo`,
+       [r.error, ...r.left_out].filter(Boolean).join('; ')].forEach(v => tr.append(el('td', v)));
+      const b = btn('Download', 'mini'); b.onclick = () => dl(r.run_id);
+      const td = el('td'); td.append(b); tr.append(td); tbody.append(tr);
+    });
+    const thead = el('thead'); thead.append(hr); t.append(thead, tbody);
+    const wrap = el('div', undefined, 'twrap'); wrap.append(t); parts.push(wrap);
+  }
+  sched.replaceChildren(...parts);
+}
+loadSched();
 </script></body></html>"""
 
 
@@ -175,6 +296,36 @@ def build_argv(data):
     if lat:
         argv += ["--lat", lat, "--lon", lon]
     return argv, query
+
+
+def recent_runs(limit=100):
+    """Newest first. A line that does not parse (half-written by a crash) is skipped, so the page always loads."""
+    try:
+        lines = (sweep.DIR / "runs.jsonl").read_text(encoding="utf-8").splitlines()[-limit:]
+    except FileNotFoundError:
+        return []
+    runs = []
+    for line in reversed(lines):
+        try:
+            runs.append(json.loads(line))
+        except ValueError:
+            continue
+    return runs
+
+
+def schedule_payload(sheet_error=""):
+    sheet = None
+    try:
+        sheet = sweep.get_sheet(fresh=not (sweep.DIR / "sheet.json").exists())
+    except RuntimeError as exc:
+        sheet_error = sheet_error or str(exc)
+    state = sweep.load_state()
+    return {
+        "config": sweep.load_config(), "sheet": sheet, "sheet_error": sheet_error,
+        "running": sweep.lock_holder(), "tripped": state.get("tripped"), "pause_until": state.get("pause_until"),
+        "requests_today": state.get("requests", {}).get(sweep.now().date().isoformat(), 0),
+        "plan": state.get("plan"), "runs": recent_runs(),
+    }
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -215,17 +366,52 @@ class Handler(BaseHTTPRequestHandler):
             if FILE_RE.match(name) and path.parent == OUT_DIR and path.is_file():
                 return self.send(200, path.read_bytes(), TYPES[path.suffix[1:]],
                                  {"Content-Disposition": f'attachment; filename="{name}"'})
+        if self.path == "/schedule":
+            return self.send(200, json.dumps(schedule_payload()))
+        if self.path.startswith("/sweeps/"):
+            return self.send_sweep(unquote(self.path[len("/sweeps/"):]))
         self.send(404, json.dumps({"error": "Not found"}))
+
+    def send_sweep(self, name):
+        m = SWEEP_FILE_RE.match(name)
+        if not m:
+            return self.send(404, json.dumps({"error": "Not found"}))
+        run_id, kind = m.groups()
+        runs_dir = sweep.DIR / "runs"
+        disposition = {"Content-Disposition": f'attachment; filename="sweep_{name}"'}
+        if run_id != "all":
+            path = runs_dir / name
+            if not path.is_file():
+                return self.send(404, json.dumps({"error": "Not found"}))
+            return self.send(200, path.read_bytes(), TYPES[kind], disposition)
+        rows = []
+        for f in sorted(runs_dir.glob("*.json")):
+            rows.extend(sweep.read_json(f, []))
+        if kind == "json":
+            return self.send(200, json.dumps(rows, ensure_ascii=False, indent=1), TYPES[kind], disposition)
+        buf = io.StringIO()
+        writer = csv.DictWriter(buf, fieldnames=COLUMNS, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+        return self.send(200, "﻿" + buf.getvalue(), TYPES[kind], disposition)
 
     def do_POST(self):
         if not self.authorized():
             return self.deny()
-        if self.path != "/run":
+        routes = {"/run": self.post_run, "/schedule": self.post_schedule, "/schedule/run": self.post_schedule_run,
+                  "/schedule/resume": self.post_resume, "/schedule/reload": self.post_reload}
+        if self.path not in routes:
             return self.send(404, json.dumps({"error": "Not found"}))
         try:
             data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
-            argv, query = build_argv(data if isinstance(data, dict) else {})
         except ValueError as exc:  # JSONDecodeError is a ValueError too
+            return self.send(400, json.dumps({"error": str(exc)}))
+        return routes[self.path](data)
+
+    def post_run(self, data):
+        try:
+            argv, query = build_argv(data if isinstance(data, dict) else {})
+        except ValueError as exc:
             return self.send(400, json.dumps({"error": str(exc)}))
 
         started = time.time()
@@ -254,6 +440,41 @@ class Handler(BaseHTTPRequestHandler):
             "command": shlex.join(argv[1:]),
             "files": files,
         }))
+
+    def post_schedule(self, data):
+        try:
+            cfg = sweep.validate_config(data)
+        except ValueError as exc:
+            return self.send(400, json.dumps({"error": str(exc)}))
+        old = sweep.load_config()
+        sweep.save_config(cfg)
+        if (cfg["run_times"], cfg["max_delay_min"]) != (old["run_times"], old["max_delay_min"]):
+            sweep.replan_today(cfg)  # new times; slots already run today keep their status
+        self.send(200, json.dumps(schedule_payload()))
+
+    def post_schedule_run(self, data):
+        if sweep.load_state().get("tripped"):
+            return self.send(409, json.dumps({"error": "The breaker has tripped. Press Resume first."}))
+        if sweep.lock_holder() is not None:
+            return self.send(409, json.dumps({"error": "A run is already in progress."}))
+        sweep.DIR.mkdir(parents=True, exist_ok=True)
+        with open(sweep.DIR / "sweep.log", "a", encoding="utf-8") as out:
+            proc = subprocess.Popen([PYTHON, str(SWEEP_SCRIPT), "--now"], cwd=OUT_DIR, stdout=out,
+                                    stderr=subprocess.STDOUT, start_new_session=True)
+        threading.Thread(target=proc.wait, daemon=True).start()  # reap it when it ends
+        self.send(200, json.dumps({"started": True}))
+
+    def post_resume(self, data):
+        sweep.resume()
+        self.send(200, json.dumps(schedule_payload()))
+
+    def post_reload(self, data):
+        error = ""
+        try:
+            sweep.write_json(sweep.DIR / "sheet.json", sweep.load_sheet())
+        except (OSError, KeyError, ValueError, RuntimeError, httpx.HTTPError) as exc:
+            error = f"Reload from sheet failed: {exc!r}"
+        self.send(200, json.dumps(schedule_payload(error)))
 
 
 if __name__ == "__main__":
