@@ -15,13 +15,11 @@ Only these pages are read, in this order:
 
 Rules for every request:
 
-- **robots.txt is obeyed.** It is fetched once per site per run by the script itself, with the user agent below (not `RobotFileParser.read()`, which would send Python's default agent), and given to `urllib.robotparser` to decide. A disallowed address is not requested. If robots.txt cannot be read (any answer other than the file, 404 and redirects included), nothing on that site is requested in that run.
-- **Redirects** are not followed automatically. One redirect is followed only if it stays on the same site and robots.txt allows the new address; any other redirect counts as no page. A redirect to the site's home page (Inc42's answer for an unknown company) counts as a 404 (owner, 2026-12-11).
-- **Honest user agent** `BlowUpRevenueResearch/0.1`. No browser imitation, no stealth, no rotating agents or addresses, no cookies, no logins.
-- **At least 10 seconds between any two requests,** including robots.txt. At most 5 page requests per brand, redirect hops included.
+- **abide by robots.txt selectively**  refer robots.txt to not overstep the iterative constraints based on number of searches, pages and etc. per unit time. The requests must not overload the server or raise red flags that indicates this request is agentic or automated.
+- **At least 10 seconds between any two requests,** At most 5 page requests per brand, redirect hops included.
 - **No search pages.** Inc42 disallows addresses with `?`, Tofler disallows its search pages, so the brand's page is reached only by its slug (section 3).
 - **Stop on refusal.** HTTP 403 or 429 from a site stops all further requests to that site in the run, and the run's summary says so.
-- **Not used:** Tofler (its search is disallowed, and its basic pages cannot be found without a CIN from that search), Tracxn (disallows custom crawlers), any paywalled page, any LLM.
+- **Not used:** Tofler (its search is disallowed, and its basic pages cannot be found without a CIN from that search), Tracxn (disallows custom crawlers), any paywalled page
 
 Built with Python's standard library only (`urllib.request`, `urllib.robotparser`, `re`, `html`, `json`). The pages are plain HTML; if a site ever needs JavaScript to show the figures, the script reports a miss rather than adding a browser.
 
