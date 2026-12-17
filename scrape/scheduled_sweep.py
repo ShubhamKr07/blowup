@@ -20,6 +20,8 @@ from pathlib import Path
 
 import httpx
 
+import blinkit_httpx as bh
+
 HERE = Path(__file__).resolve().parent
 DIR = HERE / "sweeps"
 GEOCODE_CACHE = HERE / "pin_geocode_cache.json"
@@ -179,6 +181,105 @@ def lock_holder():
         return None
 
 
+def bridge_env():
+    env = {}
+    for line in BRIDGE_ENV.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            env[key.strip()] = value.strip().strip("'\"")
+    return env
+
+
+def load_sheet():
+    """PINs (Search checks = Y) and sweep keywords, through the bridge setup op (read only)."""
+    env = bridge_env()
+    r = httpx.post(env["BRIDGE_URL"], json={"op": "setup", "secret": env["BRIDGE_SECRET"]},
+                   follow_redirects=True, timeout=90)
+    d = r.json()
+    if not d.get("ok"):
+        raise RuntimeError(f"bridge setup failed: {d.get('error')} {d.get('details', '')}")
+
+    def yes(v):
+        return str(v).strip().upper() == "Y"
+
+    return {
+        "pins": [{"pin": str(x["PIN code"]).strip(), "region": x["Region"], "city": x["City"], "area": x["Area"]}
+                 for x in d["regions"] if yes(x["Search checks? (Y/N)"])],
+        "keywords": [{"keyword": x["Keyword"].strip(), "category": x["Category"]}
+                     for x in d["keywords"]
+                     if yes(x["Active? (Y/N)"]) and x["Search type"].strip().lower() == "generic"
+                     and not x["Prospect (blank = all in category)"].strip()],
+        "top_n": int(d["settings"]["topN"]),
+        "loaded": now().isoformat(timespec="seconds"),
+    }
+
+
+def get_sheet(fresh=True):
+    """Fresh from the bridge (saved as sheet.json), or the last saved copy if the bridge fails or fresh is False."""
+    if fresh:
+        try:
+            sheet = load_sheet()
+            write_json(DIR / "sheet.json", sheet)
+            return sheet
+        except (OSError, KeyError, ValueError, RuntimeError, httpx.HTTPError) as exc:
+            log(f"Sheet reload failed, using the last copy: {exc!r}")
+    sheet = read_json(DIR / "sheet.json", None)
+    if sheet is None:
+        raise RuntimeError("No copy of the sheet yet and the bridge could not be read (is bridge/.env present?).")
+    return sheet
+
+
+class Throttled(Exception):
+    pass
+
+
+def nominatim(pin, city):
+    """(lat, lon) for a PIN, by City only (sheet Regions such as "Delhi NCR" are not states). None if not found."""
+    r = httpx.get(bh.GEOCODE_URL, params={"postalcode": pin, "country": "India", "countrycodes": "in",
+                                          "format": "jsonv2", "limit": 1, "city": city},
+                  headers={"User-Agent": "blinkit-httpx-search/1.0 (PIN geocoding)"}, timeout=20, follow_redirects=True)
+    if r.status_code in (403, 429):
+        raise Throttled(f"Nominatim HTTP {r.status_code}")
+    r.raise_for_status()
+    matches = r.json()
+    return (float(matches[0]["lat"]), float(matches[0]["lon"])) if matches else None
+
+
+def geocode_pins(pins, lookup=nominatim, sleep=time.sleep):
+    """Coordinates for each PIN: cache first, then Nominatim at least GEO_GAP_S apart.
+    A 403/429 stops lookups for this run; PINs without coordinates are left out (never a Blinkit block)."""
+    cache = read_json(GEOCODE_CACHE, {})
+    found, left_out, asked, throttled = {}, [], 0, False
+    for p in pins:
+        key = f"{p['pin']}|{p['city'].strip().lower()}|"
+        if key in cache:
+            found[p["pin"]] = (float(cache[key]["lat"]), float(cache[key]["lon"]))
+            continue
+        if throttled:
+            left_out.append(f"{p['pin']} (geocoding stopped)")
+            continue
+        if asked:
+            sleep(GEO_GAP_S)
+        asked += 1
+        try:
+            loc = lookup(p["pin"], p["city"])
+        except Throttled as exc:
+            throttled = True
+            left_out.append(f"{p['pin']} ({exc})")
+            continue
+        except (httpx.HTTPError, ValueError, KeyError, IndexError) as exc:
+            left_out.append(f"{p['pin']} (geocoding error: {exc!r})")
+            continue
+        if loc is None:
+            left_out.append(f"{p['pin']} (not found)")
+            continue
+        cache[key] = {"lat": loc[0], "lon": loc[1]}
+        write_json(GEOCODE_CACHE, cache)  # saved per result, by rename: a crash keeps every earlier lookup
+        found[p["pin"]] = loc
+    return found, asked, left_out
+
+
 def _t_config_and_lock():
     assert load_config() == DEFAULT_CONFIG
     good = {**DEFAULT_CONFIG, "enabled": True, "run_times": ["16:00", "09:00", "09:00"], "keywords_per_run": "2"}
@@ -219,6 +320,37 @@ def _t_config_and_lock():
     again = take_lock("r3")
     assert again is not None
     again.close()
+
+
+def _t_geocode():
+    pins = [{"pin": p, "city": "C", "region": "R", "area": "A"} for p in ("100001", "100002", "100003")]
+    sleeps, asked = [], []
+
+    def lookup(pin, city):
+        asked.append(pin)
+        return (1.0, 2.0)
+
+    found, n, left = geocode_pins(pins, lookup=lookup, sleep=sleeps.append)
+    assert len(found) == 3 and n == 3 and left == [] and sleeps == [GEO_GAP_S, GEO_GAP_S]
+    found, n, left = geocode_pins(pins, lookup=lookup, sleep=sleeps.append)  # warm cache: no lookups
+    assert n == 0 and len(asked) == 3 and len(found) == 3
+    write_json(GEOCODE_CACHE, {})
+
+    def throttled(pin, city):
+        if pin == "100002":
+            raise Throttled("Nominatim HTTP 429")
+        return (1.0, 2.0)
+
+    found, n, left = geocode_pins(pins, lookup=throttled, sleep=lambda s: None)
+    assert list(found) == ["100001"] and n == 2 and len(left) == 2
+    assert list(read_json(GEOCODE_CACHE, {})) == ["100001|c|"]
+
+    def missing(pin, city):
+        return None
+
+    write_json(GEOCODE_CACHE, {})
+    found, n, left = geocode_pins(pins[:1], lookup=missing, sleep=lambda s: None)
+    assert found == {} and n == 1 and left == ["100001 (not found)"]
 
 
 def selftest():
