@@ -44,6 +44,7 @@ Reuses `search`, `coordinates_for_pin` from `blinkit_httpx.py` and `extract_rows
 - `tick()`: what launchd calls every 15 min (section 4.3). If the schedule is on, not paused, and no run is going:
   - The first tick of a day plans the day: for each base time, a random delay of 0 to `max_delay_min` minutes, and about 1 in 7 slots skipped. The plan is stored in state.
   - A planned slot runs at the first tick at or after its start. A slot more than 2 h late (Mac asleep) is marked `missed`, not run.
+  - Planning and picking the due slot are one locked state step. A settings change in the portal re-plans today: times that already ran, are running, failed or were missed keep their status, so a time never runs twice in a day; only new or still-planned times get fresh delays (owner, 2026-12-17, after the Task 5 review).
   - Slot statuses: `planned`, `skipped`, `missed`, `running` (set once the lock is taken), then `ran`, or `failed` if the run raised. A failed slot is not retried.
 - **Failed start:** if a run cannot start (no sheet from the bridge and no saved copy) or crashes, a `runs.jsonl` record with status `error` and the reason is written, the lock is released, and the error is logged. An `error` run never counts toward the circuit breaker.
 - `--now`: one run right away (Run now); ignores on/off and the 24 h pause, but obeys the lock, the daily ceiling and a tripped breaker.

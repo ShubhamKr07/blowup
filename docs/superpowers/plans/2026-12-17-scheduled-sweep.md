@@ -862,6 +862,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
   - `new_run_id(t: datetime) -> str` (`YYYY-MM-DD_HHMMSS`)
   - `start_run(run_id, lock) -> dict` (reloads the sheet, runs, always closes the lock; on any exception appends a `status: "error"` record with the reason, then re-raises)
   - `tick(clock=now, runner=None, rng=random) -> str` (one of `"off"`, `"paused"`, `"nothing due"`, `"run already in progress"`, `"ran slot HH:MM"`)
+  - `replan_today(cfg, clock=now, rng=random) -> None` (re-plans today; `ran`/`running`/`failed`/`missed` slots keep their status) — added by the owner-approved Task 5 fix, `.superpowers/sdd/task-5-fix.md`; `tick` decides in one `change_state` step
   - `run_now(runner=None) -> str` (`"breaker tripped: …"`, `"run already in progress"`, `"ran"`)
   - Slot statuses: `planned`, `skipped`, `missed`, `running` (lock taken, run going), `ran`, `failed` (the run raised; not retried)
   - CLI: `--tick`, `--now`, `--resume`, `--selftest`
@@ -1245,7 +1246,7 @@ Replace the whole `do_POST` method with:
         old = sweep.load_config()
         sweep.save_config(cfg)
         if (cfg["run_times"], cfg["max_delay_min"]) != (old["run_times"], old["max_delay_min"]):
-            sweep.update_state(plan=None)  # replan today with the new times
+            sweep.replan_today(cfg)  # new times; slots already run today keep their status
         self.send(200, json.dumps(schedule_payload()))
 
     def post_schedule_run(self, data):
