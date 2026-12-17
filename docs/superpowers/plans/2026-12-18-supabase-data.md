@@ -2059,6 +2059,7 @@ Expected: `5 | 110 | 0` (the real runs are untouched; use the real counts from S
 2. Open `http://127.0.0.1:8791/` in a browser: the Schedule section shows a **Top N** field set to 10, 20 PINs and 72 keywords (groups in the category rank order of Step 5), a **Reload lists** button, and 5 runs with Download buttons and no `not pushed` or `files missing` marks.
 3. `kill $PORTAL`
 4. Run: `.venv/bin/python scrape/scheduled_sweep.py --push` → `Nothing to push.`; `git status --porcelain` → no output.
+5. Restart the owner's portal on port 8787, which still holds the pre-branch code in memory (old Save drops `top_n`, no push marks): `P=$(lsof -tiTCP:8787 -sTCP:LISTEN)`; `ps -o command= -p $P` (command line only; never print its environment, which may hold `PORTAL_PASSWORD`); `kill $P`; start it again with the same command in the same environment, logging to `scrape/sweeps/portal.log`, detached. Check: `curl -s http://127.0.0.1:8787/schedule` (add `-u x:<password>` if it asks) has a `lists` key and no `sheet` key, and the page shows the **Top N** field.
 
 No commit: this task changes no tracked file.
 
