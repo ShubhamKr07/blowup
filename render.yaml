@@ -3,7 +3,8 @@ services:
     name: blinkit-portal
     runtime: python
     plan: starter
-    branch: blinkit-portal
+    branch: main
+    region: singapore
     buildCommand: pip install -r blinkit_portal/requirements.txt
     startCommand: python blinkit_portal/portal.py
     buildFilter:
