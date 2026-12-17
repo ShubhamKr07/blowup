@@ -1,0 +1,88 @@
+# Part 1 of 4: scheduled-sweep data in Supabase
+
+Status: design for owner review, 2026-12-18. Builds on the scheduled sweep (`2026-12-17-scheduled-sweep-design.md`).
+
+## 1. What and why
+
+The owner wants a pipeline: the scheduled Blinkit sweep on this Mac pulls results, a hosted database stores them, and a private web dashboard reads them from anywhere, even with the Mac asleep. The Google Sheet is retired from this flow.
+
+The work is four parts, each with its own spec and plan, built in order:
+
+1. **This spec: data.** A Supabase database; the sweep reads its PIN and keyword lists from it and pushes every run's results to it.
+2. Market dashboard: a private web app (Supabase login) with brand share of the top N, coverage by PIN and region, ads vs organic, and price and discounts, with filters.
+3. Prospects: add and edit prospects in the web app; brands found by sweeps added automatically.
+4. Leaderboard and Scorecard: the sheet's scoring rebuilt on the database.
+
+## 2. Decisions (owner, 2026-12-18)
+
+- The sweep keeps running on this Mac. Blinkit's Cloudflare blocked a search from Render (Singapore) with "Sorry, you have been blocked"; Indian cloud servers were considered and set aside for now.
+- Stack: Supabase (Postgres) plus our own web app (parts 2 to 4).
+- Source: scheduled-sweep runs only. The Android app's data is out of scope.
+- History: start fresh. The sheet's past logs are not imported; the database starts with the sweep's own runs (the 4 local runs from 2026-12-17 on).
+- The PIN and keyword lists move from the sheet into Supabase, seeded once from the sheet.
+- A new Supabase project in the Mumbai region (`ap-south-1`), free plan to start.
+
+## 3. Database
+
+One new Supabase project, `blinkit-data`, Mumbai. The schema is kept in the repo as SQL migrations (`supabase/migrations/0001_init.sql`), applied through the Supabase connector, so the project can be rebuilt.
+
+Tables (schema `public`):
+
+- `pins`: `pin text primary key`, `region text`, `city text`, `area text`, `search boolean not null default true`.
+- `keywords`: `keyword text primary key`, `category text`, `active boolean not null default true`.
+- `settings`: a single row (`id int primary key check (id = 1)`), `top_n int not null check (top_n between 1 and 50)`.
+- `runs`: `run_id text primary key` (`YYYY-MM-DD_HHMMSS`), `started_at timestamptz`, `ended_at timestamptz`, `keywords text[]`, `pins int`, `rows int`, `status text check (status in ('done','capped','blocked','partial','error'))`, `blinkit_requests int`, `nominatim_requests int`, `errors int`, `left_out jsonb`, `error text`, `pushed_at timestamptz default now()`.
+- `results`: one row per product slot. `run_id text not null references runs on delete cascade`, then one column per entry of `raw_response_model.COLUMNS` in snake_case (`pin_code`, `slot`, `selling_price_rs`, `sponsored`, …). Types: `observed_at timestamptz` (from "Timestamp", India time), `slot int`, prices, discounts, rating and inventory as `numeric`/`int`, the Y/N columns as `boolean`, everything else `text`. Empty strings become null. Primary key `(run_id, pin_code, keyword, slot)`.
+- Indexes: `results (keyword, observed_at)`, `results (brand)`, `results (pin_code)` for the dashboard's filters.
+
+The column mapping (sheet header to column name and type) lives in one dict in code, next to `COLUMNS`, so the CSV, the JSON and the database never drift.
+
+**Access.** Row level security is on for every table with no policies, so the public (anon) key reads and writes nothing. The Mac uses the project's secret (service role) key, which bypasses row level security. Part 2 adds read policies for the owner's login. The key and URL live in `scrape/supabase.env` (git-ignored, never printed or logged), like `bridge/.env` today.
+
+**Volume.** About 800 rows a day at the default settings, roughly 300 MB a year with every column: about 1.5 years on the free 500 MB. Watch it from the Supabase dashboard; trim columns or upgrade before it fills.
+
+**Free plan pause.** Supabase pauses a free project after a week without activity. While the schedule is on, daily pushes keep it awake. If it pauses, pushes and list reads fail and are handled as in section 4; the owner restores it from the Supabase dashboard.
+
+## 4. Sweep changes (`scrape/scheduled_sweep.py`)
+
+**Lists from Supabase.** `get_lists(fresh)` replaces `get_sheet(fresh)` and returns the same shape (`pins`, `keywords`, `top_n`, `loaded`): pins with `search = true`, keywords with `active = true`, `top_n` from `settings`. Read over Supabase's REST API with `httpx` (no new dependency). The result is saved as `scrape/sweeps/lists.json`; any failure (network, paused project, bad reply) falls back to that saved copy, and with no copy the run fails to start as today (an `error` record). `load_sheet`, `bridge_env` and `sheet.json` leave the sweep.
+
+**Push after every run.** After a run writes its files and its `runs.jsonl` line, it pushes:
+
+1. upsert the `runs` row;
+2. upsert its `results` rows in batches of 500 (`on_conflict` on the primary key, so a repeat push changes nothing).
+
+Run IDs waiting to be pushed are kept in state (`unpushed`, a list, changed under the state lock). A run is added before its push and removed only when both steps succeed. A failed push is logged and never changes the run's status, the breaker or the daily ceiling.
+
+**Retry.** Every tick, after its own decision, pushes up to 5 waiting runs, oldest first, reading their rows from `runs/<run_id>.json` and their record from `runs.jsonl`. A run whose files are gone is dropped from the list with a log line. `--push` does the same by hand.
+
+**First start.** When state has no `unpushed` key, it is filled with every run ID in `runs.jsonl`, so the 4 existing runs are pushed once.
+
+**Seeding.** `scripts/supabase/seed_lists.py` reads today's lists from the sheet once (through the bridge, as `load_sheet` does now) and upserts them into `pins`, `keywords` and `settings`. Run once by hand; it prints counts only. After it, nothing reads the sheet.
+
+## 5. Portal changes (`blinkit_portal/portal.py`)
+
+- The Schedule section's PIN and keyword checklists come from `get_lists`. "Reload from sheet" becomes "Reload lists" (`POST /schedule/reload` reads Supabase and saves `lists.json`).
+- Ticking a PIN or keyword off in the portal still writes the local exclude lists in `config.json`. Switching one off for good (`search` / `active` false) is done in Supabase's table editor until part 3 adds edit screens.
+- The runs table shows a "not pushed" mark for runs still waiting.
+
+## 6. Failure handling
+
+- Supabase down or paused: runs still happen and save files; lists come from `lists.json`; pushes wait in `unpushed` and go out when it is back.
+- A push sending rows that break a column type (e.g. a price that is not a number): the mapping turns unparseable numbers into null and logs once per run, so one bad cell never blocks a run's push.
+- Key missing or wrong (HTTP 401/403 from Supabase): logged with a plain message ("Supabase key missing or rejected: check scrape/supabase.env"); runs continue.
+
+## 7. Testing
+
+1. `--selftest` (offline, fake Supabase replies): lists read and fallback to `lists.json`; push of a run (runs row then results in batches); a repeated push sends the same rows with `on_conflict` (no duplicates); a failed push leaves the run in `unpushed` and the next tick retries it; first start fills `unpushed` from `runs.jsonl`; type mapping (Y/N to boolean, empty to null, bad number to null).
+2. Live: create the project; apply the migration; run `seed_lists.py` (20 PINs, 72 keywords, top_n 10 in Supabase); `GET /schedule` shows the same counts from Supabase.
+3. Live: the 4 existing runs are pushed (`runs` has 4 rows, `results` has 80 = 30 + 20 + 0 + 30).
+4. Live: one real run (1 keyword, 3 PINs) lands in `results` once; pushing it again leaves the count unchanged.
+5. Live: with a wrong key in `supabase.env`, a run still finishes `done`, stays in `unpushed`, and goes out after the key is fixed.
+6. From the anon key, `select` on every table returns no rows (row level security holds).
+
+## 8. Limits
+
+- The Supabase project's free plan has 500 MB and pauses after a week idle (section 3).
+- Free plan: at most 2 active free projects per organization. If the owner's organization is already at that limit, the owner chooses: a new organization, pausing another project, or a paid plan.
+- The dashboard, prospects and scoring are parts 2 to 4; until then the data is visible in Supabase's table editor and the portal.
