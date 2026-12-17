@@ -21,6 +21,7 @@ from pathlib import Path
 import httpx
 
 import blinkit_httpx as bh
+from raw_response_model import extract_rows, write_csv
 
 HERE = Path(__file__).resolve().parent
 DIR = HERE / "sweeps"
@@ -280,6 +281,114 @@ def geocode_pins(pins, lookup=nominatim, sleep=time.sleep):
     return found, asked, left_out
 
 
+def blinkit_search(keyword, location):
+    """(HTTP status, parsed JSON or None) for one Blinkit search."""
+    r = bh.search(keyword, location)
+    try:
+        return r.status_code, r.json()
+    except ValueError:
+        return r.status_code, None
+
+
+def pick_keywords(keywords, cursor, n):
+    """n keywords in rotation from cursor, wrapping, never the same one twice in a run."""
+    if not keywords:
+        return []
+    return [keywords[(cursor + i) % len(keywords)] for i in range(min(n, len(keywords)))]
+
+
+def append_record(record):
+    DIR.mkdir(parents=True, exist_ok=True)
+    with open(DIR / "runs.jsonl", "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def run(sheet, cfg, run_id, *, search_fn=blinkit_search, lookup=None, sleep=time.sleep, clock=now):
+    """One sweep run. Saves its rows, a runs.jsonl record and state; returns the record."""
+    start = clock()
+    pins = [p for p in sheet["pins"] if p["pin"] not in cfg["exclude_pins"]]
+    keywords = [k for k in sheet["keywords"] if k["keyword"] not in cfg["exclude_keywords"]]
+
+    def advance(state):
+        # The cursor moves at the start: a run cut short does not retry its keywords; they come round next pass.
+        cursor = state.get("cursor", 0)
+        state["cursor"] = (cursor + min(cfg["keywords_per_run"], len(keywords))) % max(len(keywords), 1)
+        return cursor
+
+    chosen = pick_keywords(keywords, change_state(advance), cfg["keywords_per_run"])
+    found, geo_requests, left_out = geocode_pins(pins, lookup=lookup or nominatim, sleep=sleep)
+    pairs = [(p, k) for p in pins if p["pin"] in found for k in chosen]
+    random.shuffle(pairs)
+
+    rows, errors, requests, status, error = [], 0, 0, None, ""
+    for i, (p, k) in enumerate(pairs):
+        if i:
+            sleep(random.uniform(*GAP_S))
+        if not reserve_request(clock().date().isoformat(), cfg["daily_request_cap"]):
+            status, error = "capped", f"daily ceiling of {cfg['daily_request_cap']} Blinkit requests reached"
+            break
+        requests += 1
+        where = f"{k['keyword']} @ {p['pin']}"
+        try:
+            code, data = search_fn(k["keyword"], found[p["pin"]])
+        except httpx.HTTPError as exc:
+            errors += 1
+            log(f"{where}: {exc!r}")
+            continue
+        if code in (403, 429) or data is None:
+            status, error = "blocked", f"HTTP {code}{'' if data is not None else ', not JSON'} for {where}"
+            break
+        got = [r for r in extract_rows(data, k["keyword"], region=p["region"], city=p["city"], pin_code=p["pin"],
+                                       area=p["area"], source="API")
+               if str(r["Slot"]).isdigit() and 1 <= int(r["Slot"]) <= sheet["top_n"]]
+        if code != 200 or not got:
+            errors += 1
+            log(f"{where}: HTTP {code}, {len(got)} product rows")
+            continue
+        for r in got:
+            r["Category"], r["Run ID"] = k["category"], run_id
+        rows.extend(got)
+    if status is None:
+        status = "partial" if errors or left_out else "done"
+
+    failed = status == "blocked" or errors * 2 > requests > 0
+
+    def settle(state):  # one locked step: count, pause and trip can't be lost to a concurrent write
+        if failed:
+            state["consecutive_failures"] = state.get("consecutive_failures", 0) + 1
+        elif status in ("done", "capped"):
+            state["consecutive_failures"] = 0
+        if status == "blocked":
+            state["pause_until"] = (clock() + PAUSE).isoformat(timespec="seconds")
+        if failed and state["consecutive_failures"] >= 2:
+            state["tripped"] = {"at": clock().isoformat(timespec="seconds"),
+                                "error": error or f"{errors} of {requests} searches failed"}
+            return True
+        return False
+
+    if change_state(settle):
+        save_config({**load_config(), "enabled": False})
+
+    runs_dir = DIR / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    write_csv(rows, runs_dir / f"{run_id}.csv")
+    write_json(runs_dir / f"{run_id}.json", rows)
+    record = {
+        "run_id": run_id, "start": start.isoformat(timespec="seconds"), "end": clock().isoformat(timespec="seconds"),
+        "keywords": [k["keyword"] for k in chosen], "pins": len({r["PIN code"] for r in rows}), "rows": len(rows),
+        "status": status, "blinkit_requests": requests, "nominatim_requests": geo_requests,
+        "left_out": left_out, "errors": errors, "error": error,
+    }
+    append_record(record)
+    log(f"Run {run_id}: {status}, {len(rows)} rows, {requests} Blinkit + {geo_requests} Nominatim requests"
+        + (f"; {error}" if error else ""))
+    return record
+
+
+def resume():
+    update_state(tripped=None, pause_until=None, consecutive_failures=0)
+
+
 def _t_config_and_lock():
     assert load_config() == DEFAULT_CONFIG
     good = {**DEFAULT_CONFIG, "enabled": True, "run_times": ["16:00", "09:00", "09:00"], "keywords_per_run": "2"}
@@ -351,6 +460,86 @@ def _t_geocode():
     write_json(GEOCODE_CACHE, {})
     found, n, left = geocode_pins(pins[:1], lookup=missing, sleep=lambda s: None)
     assert found == {} and n == 1 and left == ["100001 (not found)"]
+
+
+def _fake_page(n=15):
+    return {"response": {"snippets": [{"widget_meta": {
+        "product_id": i, "product_position": i, "name": f"P{i}", "price": 10, "mrp": 12, "state": "available",
+        "product_state": "AD_PRODUCT" if i == 1 else "", "brand": "B"}} for i in range(1, n + 1)]}}
+
+
+_SHEET = {"pins": [{"pin": f"10000{i}", "region": "R", "city": "C", "area": f"A{i}"} for i in (1, 2, 3)],
+          "keywords": [{"keyword": w, "category": "Cat"} for w in ("k1", "k2", "k3")], "top_n": 10}
+
+
+def _warm_cache():
+    write_json(GEOCODE_CACHE, {f"10000{i}|c|": {"lat": 1, "lon": 2} for i in (1, 2, 3)})
+
+
+def _t_run():
+    _warm_cache()
+    cfg = dict(DEFAULT_CONFIG)
+    calls, sleeps = [], []
+
+    def ok(kw, loc):
+        calls.append(kw)
+        return 200, _fake_page()
+
+    rec = run(_SHEET, cfg, "r1", search_fn=ok, sleep=sleeps.append)
+    assert rec["status"] == "done" and rec["rows"] == 30 and rec["pins"] == 3 and rec["blinkit_requests"] == 3
+    assert calls == ["k1"] * 3 and len(sleeps) == 2 and all(GAP_S[0] <= s <= GAP_S[1] for s in sleeps)
+    saved = read_json(DIR / "runs" / "r1.json", [])
+    assert len(saved) == 30 and {r["Slot"] for r in saved} == set(range(1, 11))
+    assert saved[0]["Category"] == "Cat" and saved[0]["Source"] == "API" and saved[0]["Run ID"] == "r1"
+    assert (DIR / "runs" / "r1.csv").exists() and len((DIR / "runs.jsonl").read_text().splitlines()) == 1
+    nosleep = lambda s: None  # noqa: E731
+    calls.clear()
+    run(_SHEET, {**cfg, "keywords_per_run": 2}, "r2", search_fn=ok, sleep=nosleep)
+    assert sorted(set(calls)) == ["k2", "k3"]           # rotation continues
+    calls.clear()
+    run(_SHEET, cfg, "r3", search_fn=ok, sleep=nosleep)
+    assert set(calls) == {"k1"}                          # and wraps
+    calls.clear()
+    run(_SHEET, {**cfg, "exclude_pins": ["100001", "100002"]}, "r4", search_fn=ok, sleep=nosleep)
+    assert calls == ["k2"]                               # exclusions respected
+    today = now().date().isoformat()
+    assert load_state()["requests"][today] == 13         # 3 + 6 + 3 + 1
+    rec = run(_SHEET, {**cfg, "daily_request_cap": 14}, "r5", search_fn=ok, sleep=nosleep)
+    assert rec["status"] == "capped" and rec["blinkit_requests"] == 1 and load_state()["requests"][today] == 14
+    rec = run(_SHEET, {**cfg, "daily_request_cap": 14}, "r6", search_fn=ok, sleep=nosleep)
+    assert rec["status"] == "capped" and rec["blinkit_requests"] == 0
+
+
+def _t_breaker():
+    _warm_cache()
+    save_config({**DEFAULT_CONFIG, "enabled": True})
+    nosleep = lambda s: None  # noqa: E731
+    blocked = lambda kw, loc: (403, None)  # noqa: E731
+    ok = lambda kw, loc: (200, _fake_page())  # noqa: E731
+    empty = lambda kw, loc: (200, {"response": {}})  # noqa: E731
+    rec = run(_SHEET, load_config(), "b1", search_fn=blocked, sleep=nosleep)
+    st = load_state()
+    assert rec["status"] == "blocked" and rec["blinkit_requests"] == 1 and rec["rows"] == 0
+    assert st["consecutive_failures"] == 1 and st["pause_until"] and not st.get("tripped")
+    assert run(_SHEET, load_config(), "b2", search_fn=ok, sleep=nosleep)["status"] == "done"
+    assert load_state()["consecutive_failures"] == 0     # a clean run resets the count
+    rec = run(_SHEET, load_config(), "b3", search_fn=empty, sleep=nosleep)
+    assert rec["status"] == "partial" and rec["errors"] == 3 and load_state()["consecutive_failures"] == 1
+    run(_SHEET, load_config(), "b4", search_fn=blocked, sleep=nosleep)
+    st = load_state()
+    assert st["consecutive_failures"] == 2 and st["tripped"]["error"] and load_config()["enabled"] is False
+    resume()
+    st = load_state()
+    assert not st["tripped"] and not st["pause_until"] and st["consecutive_failures"] == 0
+    # Nominatim throttling leaves PINs out but never counts as a Blinkit block
+    write_json(GEOCODE_CACHE, {})
+
+    def throttled(pin, city):
+        raise Throttled("Nominatim HTTP 429")
+
+    rec = run(_SHEET, load_config(), "b5", search_fn=ok, lookup=throttled, sleep=nosleep)
+    assert rec["status"] == "partial" and len(rec["left_out"]) == 3 and rec["blinkit_requests"] == 0
+    assert load_state()["consecutive_failures"] == 0 and not load_state().get("pause_until")
 
 
 def selftest():
