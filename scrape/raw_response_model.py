@@ -10,24 +10,67 @@ so they can be supplied by the caller rather than guessed from the response.
 import argparse
 import csv
 import json
+import math
 from datetime import datetime
 from pathlib import Path
 
 
-COLUMNS = [
-    "Timestamp", "Source", "Keyword", "Region", "City", "PIN code",
-    "Platform", "Category", "Area", "Slot", "Product", "Size",
-    "Selling price (Rs)", "MRP (Rs)", "Sponsored? (Y/N)",
-    "In stock? (Y/N)", "Brand", "Matched alias", "Read", "Notes",
-    "Screenshot", "Run ID", "Check key",
-    "Product ID", "Merchant/store ID", "Merchant type", "ETA identifier",
-    "Product type", "Category L0", "Category L1", "Category L2",
-    "Rating", "Offer", "Offer type", "Discount (Rs)",
-    "Discount (%)", "Inventory units", "Inventory limit", "Inventory text",
-    "Currency", "Badge", "Product state", "Ad type", "Ad campaign ID",
-    "Ad subcampaign ID", "Ad cost ID", "Ad asset ID", "Widget type",
-    "Widget variation", "Product highlights ID", "Search result reason",
-]
+# One entry per column, in CSV order: sheet header -> (Supabase results column, type).
+# COLUMNS is its key list, so the CSV, the JSON and the database never drift (spec 2026-12-18 section 3).
+DB_COLUMNS = {
+    "Timestamp": ("observed_at", "timestamptz"),
+    "Source": ("source", "text"),
+    "Keyword": ("keyword", "text"),
+    "Region": ("region", "text"),
+    "City": ("city", "text"),
+    "PIN code": ("pin_code", "text"),
+    "Platform": ("platform", "text"),
+    "Category": ("category", "text"),
+    "Area": ("area", "text"),
+    "Slot": ("slot", "int"),
+    "Product": ("product", "text"),
+    "Size": ("size", "text"),
+    "Selling price (Rs)": ("selling_price_rs", "numeric"),
+    "MRP (Rs)": ("mrp_rs", "numeric"),
+    "Sponsored? (Y/N)": ("sponsored", "bool"),
+    "In stock? (Y/N)": ("in_stock", "bool"),
+    "Brand": ("brand", "text"),
+    "Matched alias": ("matched_alias", "text"),
+    "Read": ("read", "text"),
+    "Notes": ("notes", "text"),
+    "Screenshot": ("screenshot", "text"),
+    "Run ID": ("run_id", "text"),
+    "Check key": ("check_key", "text"),
+    "Product ID": ("product_id", "text"),
+    "Merchant/store ID": ("merchant_store_id", "text"),
+    "Merchant type": ("merchant_type", "text"),
+    "ETA identifier": ("eta_identifier", "text"),
+    "Product type": ("product_type", "text"),
+    "Category L0": ("category_l0", "text"),
+    "Category L1": ("category_l1", "text"),
+    "Category L2": ("category_l2", "text"),
+    "Rating": ("rating", "numeric"),
+    "Offer": ("offer", "text"),
+    "Offer type": ("offer_type", "text"),
+    "Discount (Rs)": ("discount_rs", "numeric"),
+    "Discount (%)": ("discount_pct", "numeric"),
+    "Inventory units": ("inventory_units", "int"),
+    "Inventory limit": ("inventory_limit", "int"),
+    "Inventory text": ("inventory_text", "text"),
+    "Currency": ("currency", "text"),
+    "Badge": ("badge", "text"),
+    "Product state": ("product_state", "text"),
+    "Ad type": ("ad_type", "text"),
+    "Ad campaign ID": ("ad_campaign_id", "text"),
+    "Ad subcampaign ID": ("ad_subcampaign_id", "text"),
+    "Ad cost ID": ("ad_cost_id", "text"),
+    "Ad asset ID": ("ad_asset_id", "text"),
+    "Widget type": ("widget_type", "text"),
+    "Widget variation": ("widget_variation", "text"),
+    "Product highlights ID": ("product_highlights_id", "text"),
+    "Search result reason": ("search_result_reason", "text"),
+}
+COLUMNS = list(DB_COLUMNS)
 
 
 def _walk(value):
@@ -140,6 +183,39 @@ def write_csv(rows, output_path):
         writer = csv.DictWriter(output, fieldnames=COLUMNS, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
+
+
+def _to_db(value, kind):
+    """One non-empty cell as its database type; raises ValueError, KeyError or TypeError if it does not fit."""
+    if kind == "text":
+        return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    if kind == "bool":
+        return {"Y": True, "N": False}[str(value).strip().upper()]
+    if kind == "timestamptz":  # the extractor writes India time with no zone: say so, so the database never guesses
+        return datetime.strptime(str(value).strip(), "%Y-%m-%d %H:%M:%S").isoformat() + "+05:30"
+    number = float(value)
+    if not math.isfinite(number) or (kind == "int" and not number.is_integer()):
+        raise ValueError(value)
+    if kind == "int":
+        return int(number)
+    return value if isinstance(value, (int, float)) else number
+
+
+def db_row(row):
+    """(row for the Supabase results table, headers whose cells did not fit their type and were sent as null).
+    Empty cells become null."""
+    out, bad = {}, []
+    for header, (name, kind) in DB_COLUMNS.items():
+        value = row.get(header)
+        if value is None or value == "":
+            out[name] = None
+            continue
+        try:
+            out[name] = _to_db(value, kind)
+        except (ValueError, KeyError, TypeError):
+            out[name] = None
+            bad.append(header)
+    return out, bad
 
 
 def main():

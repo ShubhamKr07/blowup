@@ -21,7 +21,7 @@ from pathlib import Path
 import httpx
 
 import blinkit_httpx as bh
-from raw_response_model import extract_rows, write_csv
+from raw_response_model import COLUMNS, DB_COLUMNS, db_row, extract_rows, write_csv
 
 HERE = Path(__file__).resolve().parent
 DIR = HERE / "sweeps"
@@ -559,6 +559,27 @@ def _t_config_and_lock():
     again = take_lock("r3")
     assert again is not None
     again.close()
+
+
+def _t_db_row():
+    row = {h: "" for h in COLUMNS}
+    row.update({"Timestamp": "2026-12-17 21:26:47", "Slot": "3", "Sponsored? (Y/N)": "Y", "In stock? (Y/N)": "N",
+                "Selling price (Rs)": 464, "MRP (Rs)": "abc", "Rating": 4.7, "Discount (%)": 14.86,
+                "Inventory units": 2, "Product ID": 643311, "Brand": "Foxtale", "Run ID": "2026-12-17_212641"})
+    db, bad = db_row(row)
+    assert db["observed_at"] == "2026-12-17T21:26:47+05:30" and db["slot"] == 3
+    assert db["sponsored"] is True and db["in_stock"] is False
+    assert db["selling_price_rs"] == 464 and db["mrp_rs"] is None and bad == ["MRP (Rs)"]  # bad number -> null
+    assert db["rating"] == 4.7 and db["discount_pct"] == 14.86 and db["inventory_units"] == 2
+    assert db["product_id"] == "643311" and db["brand"] == "Foxtale" and db["run_id"] == "2026-12-17_212641"
+    assert db["notes"] is None and db["category_l0"] is None and db["discount_rs"] is None  # empty -> null
+    assert len(COLUMNS) == 51 and set(db) == {name for name, _ in DB_COLUMNS.values()} and len(db) == 51
+    assert all(re.fullmatch(r"[a-z][a-z0-9_]*", name) for name in db)                       # snake_case
+    for header, value in (("Rating", float("nan")), ("Inventory units", "2.5"), ("Sponsored? (Y/N)", "maybe"),
+                          ("Timestamp", "17/12/2026 21:26")):
+        db, bad = db_row({**row, header: value})
+        assert db[DB_COLUMNS[header][0]] is None and set(bad) == {"MRP (Rs)", header}
+    assert db_row({})[0]["observed_at"] is None and db_row({})[1] == []                      # missing -> null
 
 
 def _t_sheet():
