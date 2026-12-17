@@ -1165,6 +1165,28 @@ def _t_push():
     assert "sb_secret_fake" not in logged                     # the key never reaches the log
 
 
+def _t_migration():
+    sql = (HERE.parent / "supabase" / "migrations" / "0001_init.sql").read_text(encoding="utf-8")
+
+    def columns(table):
+        body = re.search(rf"create table public\.{table} \((.*?)\n\);", sql, re.S).group(1)
+        return {line.split()[0]: line.split()[1].rstrip(",") for line in body.strip().splitlines()
+                if not line.strip().startswith("primary key")}
+
+    assert columns("results") == {name: "boolean" if kind == "bool" else kind for name, kind in DB_COLUMNS.values()}
+    assert set(columns("runs")) == set(run_row(_error_record("2026-01-05_110000"), False)) | {"pushed_at"}
+    assert columns("runs")["duplicates_dropped"] == "int"
+    assert columns("keywords") == {"keyword": "text", "category": "text", "category_rank": "int", "active": "boolean"}
+    assert "settings" not in sql                                  # four tables: Top N lives in config.json
+    for table in ("pins", "keywords", "runs", "results"):
+        assert f"alter table public.{table} enable row level security;" in sql
+    assert "create policy" not in sql
+    assert "revoke execute on function public.push_run(jsonb, jsonb) from public, anon, authenticated;" in sql
+    assert "every row must belong to run" in sql                  # the run-ID guard
+    checks = (HERE.parent / "supabase" / "tests" / "push_run_checks.sql").read_text(encoding="utf-8")
+    assert "public.push_run(" in checks and checks.count("delete from public.runs where run_id = 'test-push_run-checks'") == 2
+
+
 def selftest():
     import tempfile
     global DIR, GEOCODE_CACHE, SUPABASE_ENV, supabase_http
