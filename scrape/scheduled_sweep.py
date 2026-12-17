@@ -26,12 +26,14 @@ from raw_response_model import COLUMNS, DB_COLUMNS, db_row, extract_rows, write_
 HERE = Path(__file__).resolve().parent
 DIR = HERE / "sweeps"
 GEOCODE_CACHE = HERE / "pin_geocode_cache.json"
-BRIDGE_ENV = HERE.parent / "bridge" / ".env"
+SUPABASE_ENV = HERE / "supabase.env"  # URL and secret key: git-ignored, mode 600, never printed or logged
+KEY_MSG = "Supabase key missing or rejected: check scrape/supabase.env"
 IST = timezone(timedelta(hours=5, minutes=30))
 
 DEFAULT_CONFIG = {
     "enabled": False,
     "keywords_per_run": 1,
+    "top_n": 10,             # products kept per search (was the sheet's Top N)
     "run_times": ["09:00", "12:30", "16:00", "19:30"],
     "max_delay_min": 90,
     "daily_request_cap": 100,
@@ -105,6 +107,7 @@ def validate_config(data):
     return {
         "enabled": data.get("enabled") is True,
         "keywords_per_run": whole("keywords_per_run", 1, 10, "Keywords per run"),
+        "top_n": whole("top_n", 1, 50, "Top N"),
         "run_times": sorted(set(times)),
         "max_delay_min": whole("max_delay_min", 0, 180, "Max random delay"),
         "daily_request_cap": whole("daily_request_cap", 1, 500, "Daily request ceiling"),
@@ -182,57 +185,80 @@ def lock_holder():
         return None
 
 
-def bridge_env():
+class SupabaseUnavailable(RuntimeError):
+    """Supabase can't be used right now (down, paused, or the key file missing, refused or open to others):
+    every later call would fail the same way."""
+
+
+supabase_http = httpx.request  # the only way out to Supabase; the selftest swaps in a fake
+
+
+def supabase_env():
+    """SUPABASE_URL and SUPABASE_SECRET_KEY from scrape/supabase.env, refused unless only the owner can read it.
+    Errors name the file, never its contents."""
+    try:
+        if SUPABASE_ENV.stat().st_mode & 0o077:
+            raise SupabaseUnavailable(
+                "scrape/supabase.env can be read by other accounts: run chmod 600 scrape/supabase.env")
+        lines = SUPABASE_ENV.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        raise SupabaseUnavailable(KEY_MSG) from None
     env = {}
-    for line in BRIDGE_ENV.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line and not line.startswith("#") and "=" in line:
-            key, value = line.split("=", 1)
+    for line in lines:
+        key, sep, value = line.partition("=")
+        if sep and not key.strip().startswith("#"):
             env[key.strip()] = value.strip().strip("'\"")
+    if not env.get("SUPABASE_URL") or not env.get("SUPABASE_SECRET_KEY"):
+        raise SupabaseUnavailable(KEY_MSG)
     return env
 
 
-def load_sheet():
-    """PINs (Search checks = Y) and sweep keywords, through the bridge setup op (read only)."""
-    env = bridge_env()
-    r = httpx.post(env["BRIDGE_URL"], json={"op": "setup", "secret": env["BRIDGE_SECRET"]},
-                   follow_redirects=True, timeout=90)
-    d = r.json()
-    if not d.get("ok"):
-        raise RuntimeError(f"bridge setup failed: {d.get('error')} {d.get('details', '')}")
+def supabase(method, path, body=None, headers=None):
+    """One call to Supabase's REST API (/rest/v1/<path>) with the secret key; returns the reply's JSON, None if empty.
+    Raises SupabaseUnavailable when Supabase can't be used at all, RuntimeError for any other refused call."""
+    env = supabase_env()
+    key = env["SUPABASE_SECRET_KEY"]
+    try:
+        r = supabase_http(method, f"{env['SUPABASE_URL'].rstrip('/')}/rest/v1/{path}", json=body, timeout=60,
+                          headers={"apikey": key, "Authorization": f"Bearer {key}", **(headers or {})})
+    except httpx.HTTPError as exc:
+        raise SupabaseUnavailable(f"Supabase unreachable ({type(exc).__name__})") from None
+    if r.status_code in (401, 403):
+        raise SupabaseUnavailable(KEY_MSG)
+    if r.status_code >= 500:  # also a paused project
+        raise SupabaseUnavailable(f"Supabase HTTP {r.status_code}")
+    if r.status_code >= 300:
+        raise RuntimeError(f"Supabase HTTP {r.status_code}: {r.text[:200]}")
+    return r.json() if r.content else None
 
-    def text(v):
-        return "" if v is None else str(v).strip()
 
-    def yes(v):
-        return text(v).upper() == "Y"
-
+def load_lists():
+    """PINs with search = true and keywords with active = true, from Supabase. Keywords come in rotation order:
+    by category rank (the portal's category order), then A to Z."""
+    pins = supabase("GET", "pins?select=pin,region,city,area&search=eq.true&order=pin")
+    keywords = supabase("GET", "keywords?select=keyword,category&active=eq.true&order=category_rank,keyword")
     return {
-        "pins": [{"pin": text(x["PIN code"]), "region": text(x["Region"]), "city": text(x["City"]),
-                  "area": text(x["Area"])}
-                 for x in d["regions"] if yes(x["Search checks? (Y/N)"])],
-        "keywords": [{"keyword": text(x["Keyword"]), "category": text(x["Category"])}
-                     for x in d["keywords"]
-                     if yes(x["Active? (Y/N)"]) and text(x["Search type"]).lower() == "generic"
-                     and not text(x["Prospect (blank = all in category)"]) and text(x["Keyword"])],
-        "top_n": int(d["settings"]["topN"]),
+        "pins": [{k: p[k] or "" for k in ("pin", "region", "city", "area")} for p in pins],
+        "keywords": [{"keyword": k["keyword"], "category": k["category"] or ""} for k in keywords],
         "loaded": now().isoformat(timespec="seconds"),
     }
 
 
-def get_sheet(fresh=True):
-    """Fresh from the bridge (saved as sheet.json), or the last saved copy if the bridge fails or fresh is False."""
+def get_lists(fresh=True):
+    """Fresh from Supabase (saved as lists.json), or the saved copy if Supabase fails or fresh is False.
+    top_n comes from the schedule settings (config.json), never from Supabase."""
+    lists = None
     if fresh:
         try:
-            sheet = load_sheet()
-            write_json(DIR / "sheet.json", sheet)
-            return sheet
-        except Exception as exc:  # any failure to read or parse the sheet falls back to the saved copy
-            log(f"Sheet reload failed, using the last copy: {exc!r}")
-    sheet = read_json(DIR / "sheet.json", None)
-    if sheet is None:
-        raise RuntimeError("No copy of the sheet yet and the bridge could not be read (is bridge/.env present?).")
-    return sheet
+            lists = load_lists()
+            write_json(DIR / "lists.json", lists)
+        except Exception as exc:  # network, paused project, bad reply: the saved copy
+            log(f"Lists reload failed, using the last copy: {exc}")
+    if lists is None:
+        lists = read_json(DIR / "lists.json", None)
+    if lists is None:
+        raise RuntimeError("No saved lists yet and Supabase could not be read (check scrape/supabase.env).")
+    return {**lists, "top_n": load_config()["top_n"]}
 
 
 class Throttled(Exception):
@@ -452,7 +478,7 @@ def new_run_id(t):
 def start_run(run_id, lock):
     started = now().isoformat(timespec="seconds")
     try:
-        return run(get_sheet(fresh=True), load_config(), run_id)
+        return run(get_lists(fresh=True), load_config(), run_id)
     except Exception as exc:
         # A crash or a failed start shows in the runs table instead of vanishing. Counts are unknown here,
         # and an error never counts toward the breaker (it is not a Blinkit failure).
@@ -523,9 +549,11 @@ def _t_config_and_lock():
     good = {**DEFAULT_CONFIG, "enabled": True, "run_times": ["16:00", "09:00", "09:00"], "keywords_per_run": "2"}
     c = validate_config(good)
     assert c["run_times"] == ["09:00", "16:00"] and c["keywords_per_run"] == 2 and c["enabled"] is True
+    assert c["top_n"] == 10 and validate_config({**good, "top_n": "25"})["top_n"] == 25
     for bad in ({"keywords_per_run": 0}, {"keywords_per_run": "x"}, {"run_times": ["25:00"]}, {"run_times": []},
                 {"max_delay_min": 181}, {"daily_request_cap": 0}, {"exclude_pins": "110017"},
-                {"keywords_per_run": float("inf")}, {"daily_request_cap": float("inf")}):
+                {"keywords_per_run": float("inf")}, {"daily_request_cap": float("inf")},
+                {"top_n": 0}, {"top_n": 51}, {"top_n": "x"}):
         try:
             validate_config({**DEFAULT_CONFIG, **bad})
         except ValueError:
@@ -582,38 +610,66 @@ def _t_db_row():
     assert db_row({})[0]["observed_at"] is None and db_row({})[1] == []                      # missing -> null
 
 
-def _t_sheet():
-    global bridge_env
-    real_env, real_post = bridge_env, httpx.post
+def _supabase_env(mode=0o600):
+    SUPABASE_ENV.write_text("SUPABASE_URL=https://fake.supabase.co\nSUPABASE_SECRET_KEY=sb_secret_fake\n",
+                            encoding="utf-8")
+    SUPABASE_ENV.chmod(mode)
 
-    class Reply:
-        def __init__(self, d):
-            self.d = d
 
-        def json(self):
-            return self.d
+class _FakeSupabase:
+    """Stands in for httpx.request: records every call and answers like Supabase's REST API."""
+    def __init__(self):
+        self.calls, self.status = [], 200
+        self.tables = {"pins": [{"pin": "110017", "region": "Delhi NCR", "city": "Delhi", "area": None}],
+                       "keywords": [{"keyword": "sunscreen", "category": "Beauty"}]}
 
-    payload = {"ok": True, "settings": {"topN": 10},
-               "regions": [{"Region": "Delhi NCR", "City": "New Delhi", "PIN code": 110017, "Area": "Saket",
-                            "Search checks? (Y/N)": "y"},
-                           {"Region": "R", "City": "C", "PIN code": 1, "Area": "A", "Search checks? (Y/N)": "N"}],
-               "keywords": [{"Keyword": 555, "Category": "Cat", "Active? (Y/N)": "Y", "Search type": "Generic",
-                             "Prospect (blank = all in category)": None},
-                            {"Keyword": "", "Category": "Cat", "Active? (Y/N)": "Y", "Search type": "Generic",
-                             "Prospect (blank = all in category)": ""},
-                            {"Keyword": "x", "Category": "Cat", "Active? (Y/N)": "Y", "Search type": "Branded",
-                             "Prospect (blank = all in category)": ""}]}
+    def __call__(self, method, url, json=None, headers=None, timeout=None):
+        path = url.split("/rest/v1/", 1)[1]
+        self.calls.append({"method": method, "path": path, "body": json, "headers": headers, "status": self.status})
+        if self.status != 200:
+            return httpx.Response(self.status, json={"message": "fake failure"})
+        if path == "rpc/push_run":
+            return httpx.Response(200, json=len(json["rows"]))
+        return httpx.Response(200, json=self.tables[path.split("?")[0]])
+
+    def pushes(self):
+        """Bodies of the push_run calls that succeeded."""
+        return [c["body"] for c in self.calls if c["path"] == "rpc/push_run" and c["status"] == 200]
+
+
+def _offline(*args, **kwargs):
+    raise httpx.ConnectError("selftest is offline")
+
+
+def _t_lists():
+    global supabase_http
+    fake = supabase_http = _FakeSupabase()
     try:
-        bridge_env = lambda: {"BRIDGE_URL": "https://example.invalid", "BRIDGE_SECRET": "s"}  # noqa: E731
-        httpx.post = lambda *a, **k: Reply(payload)
-        sheet = load_sheet()
-        assert sheet["pins"] == [{"pin": "110017", "region": "Delhi NCR", "city": "New Delhi", "area": "Saket"}]
-        assert sheet["keywords"] == [{"keyword": "555", "category": "Cat"}] and sheet["top_n"] == 10
-        write_json(DIR / "sheet.json", {"pins": [], "keywords": [], "top_n": 10, "loaded": "saved"})
-        httpx.post = lambda *a, **k: Reply(None)       # .get on None: AttributeError
-        assert get_sheet(fresh=True)["loaded"] == "saved"  # any failure falls back to the saved copy
-    finally:
-        bridge_env, httpx.post = real_env, real_post
+        get_lists(fresh=True)               # no supabase.env and no saved copy: the run fails to start
+    except RuntimeError as exc:
+        assert "lists" in str(exc)
+    else:
+        raise AssertionError("expected RuntimeError")
+    assert fake.calls == []                 # no key file: nothing sent
+    _supabase_env()
+    lists = get_lists(fresh=True)
+    assert lists["pins"] == [{"pin": "110017", "region": "Delhi NCR", "city": "Delhi", "area": ""}]
+    assert lists["keywords"] == [{"keyword": "sunscreen", "category": "Beauty"}] and lists["top_n"] == 10
+    assert read_json(DIR / "lists.json", None) == {k: v for k, v in lists.items() if k != "top_n"}  # Top N: config
+    paths = [c["path"] for c in fake.calls]
+    assert len(paths) == 2 and paths[0].startswith("pins?") and "search=eq.true" in paths[0]
+    assert paths[1].startswith("keywords?") and "active=eq.true" in paths[1]
+    assert "order=category_rank,keyword" in paths[1]          # rotation order: category rank, then A to Z
+    assert fake.calls[0]["headers"] == {"apikey": "sb_secret_fake", "Authorization": "Bearer sb_secret_fake"}
+    fake.status = 503                       # down or paused: the saved copy
+    assert get_lists(fresh=True) == lists
+    fake.status, fake.tables["pins"] = 200, [{"oops": 1}]   # bad reply: the saved copy
+    assert get_lists(fresh=True) == lists
+    _supabase_env(mode=0o644)               # readable by others: refused before any request
+    n = len(fake.calls)
+    assert get_lists(fresh=True) == lists and len(fake.calls) == n
+    save_config({**load_config(), "top_n": 5})   # Top N follows the schedule settings, fresh or saved copy
+    assert get_lists(fresh=False)["top_n"] == 5 and get_lists(fresh=False)["pins"] == lists["pins"]
 
 
 def _t_geocode():
@@ -787,7 +843,7 @@ def _t_tick():
     assert tick(clock=lambda: at("09:49"), runner=runner, rng=fixed) == "ran slot 09:44"
 
     # A run that fails to start is recorded as an error and its slot marked failed, not retried.
-    # The real start_run is used: selftest points BRIDGE_ENV at a missing file and there is no sheet copy.
+    # The real start_run is used: selftest points SUPABASE_ENV at a missing file and there is no lists copy.
     save_config({**DEFAULT_CONFIG, "enabled": True, "run_times": ["10:00"], "max_delay_min": 0})
     update_state(plan=None)
     try:
@@ -798,7 +854,7 @@ def _t_tick():
         raise AssertionError("expected RuntimeError from start_run")
     assert load_state()["plan"]["slots"]["10:00"]["status"] == "failed"
     last = json.loads((DIR / "runs.jsonl").read_text(encoding="utf-8").splitlines()[-1])
-    assert last["run_id"] == "2026-01-05_100100" and last["status"] == "error" and "sheet" in last["error"]
+    assert last["run_id"] == "2026-01-05_100100" and last["status"] == "error" and "lists" in last["error"]
     assert lock_holder() is None                                          # the lock was released
     assert tick(clock=lambda: at("10:16"), rng=fixed) == "nothing due"
 
@@ -823,11 +879,12 @@ def _t_tick():
 
 def selftest():
     import tempfile
-    global DIR, GEOCODE_CACHE, BRIDGE_ENV
+    global DIR, GEOCODE_CACHE, SUPABASE_ENV, supabase_http
     tests = [f for name, f in list(globals().items()) if name.startswith("_t_")]
     for fn in tests:
         with tempfile.TemporaryDirectory() as d:
-            DIR, GEOCODE_CACHE, BRIDGE_ENV = Path(d) / "sweeps", Path(d) / "geocode.json", Path(d) / "no.env"
+            DIR, GEOCODE_CACHE, SUPABASE_ENV = Path(d) / "sweeps", Path(d) / "geocode.json", Path(d) / "supabase.env"
+            supabase_http = _offline  # no test reaches the network
             fn()
             print("ok", fn.__name__)
     print("selftest passed")

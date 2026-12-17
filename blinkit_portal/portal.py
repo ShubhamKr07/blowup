@@ -190,7 +190,7 @@ function checks(title, items, key, label, group, excluded) {
 function drawSched(msg, ok) {
   const c = S.config, parts = [];
   note = el('p'); if (msg) say(msg, ok); parts.push(note);
-  if (S.sheet_error) parts.push(el('p', S.sheet_error, 'bad'));
+  if (S.lists_error) parts.push(el('p', S.lists_error, 'bad'));
   if (S.tripped) {
     const p = el('p', `Stopped after repeated failures at ${S.tripped.at}: ${S.tripped.error} `, 'bad');
     const b = btn('Resume'); b.onclick = async () => { try { S = await api('/schedule/resume', {}); drawSched('Resumed.', true); } catch (e) { say(e.message); } };
@@ -207,10 +207,12 @@ function drawSched(msg, ok) {
   const on = inp('checkbox', ''); on.checked = c.enabled;
   const onl = el('label'); onl.style.flexDirection = 'row'; onl.style.gap = '.4rem'; onl.append(on, 'Schedule on');
   const kpr = inp('number', c.keywords_per_run, {min: 1, max: 10, required: true});
+  const topn = inp('number', c.top_n, {min: 1, max: 50, required: true});
   const delay = inp('number', c.max_delay_min, {min: 0, max: 180, required: true});
   const cap = inp('number', c.daily_request_cap, {min: 1, max: 500, required: true});
   const g = el('div', undefined, 'grid');
-  g.append(onl, field('Keywords per run', kpr), field('Max random delay (minutes)', delay), field('Daily Blinkit request ceiling', cap));
+  g.append(onl, field('Keywords per run', kpr), field('Top N (products kept per search)', topn),
+    field('Max random delay (minutes)', delay), field('Daily Blinkit request ceiling', cap));
   const tbox = el('div', undefined, 'times');
   const addTime = v => { const row = el('span'), t = inp('time', v, {required: true}), x = btn('Remove', 'mini');
     x.onclick = () => row.remove(); row.append(t, x); tbox.append(row); };
@@ -218,25 +220,25 @@ function drawSched(msg, ok) {
   const add = btn('Add time', 'mini'); add.onclick = () => addTime('12:00');
   const fs = el('fieldset'); fs.append(el('legend', 'Settings'), g, el('p', 'Run times (India time):', 'hint'), tbox, add);
   f.append(fs);
-  if (S.sheet) {
-    f.append(checks(`PINs (${S.sheet.pins.length})`, S.sheet.pins, 'pin', p => `${p.pin} ${p.area}`, 'region', c.exclude_pins));
-    f.append(checks(`Keywords (${S.sheet.keywords.length})`, S.sheet.keywords, 'keyword', k => k.keyword, 'category', c.exclude_keywords));
+  if (S.lists) {
+    f.append(checks(`PINs (${S.lists.pins.length})`, S.lists.pins, 'pin', p => `${p.pin} ${p.area}`, 'region', c.exclude_pins));
+    f.append(checks(`Keywords (${S.lists.keywords.length})`, S.lists.keywords, 'keyword', k => k.keyword, 'category', c.exclude_keywords));
   }
-  const save = el('button', 'Save'), runNow = btn('Run now'), reload = btn('Reload from sheet', 'mini');
+  const save = el('button', 'Save'), runNow = btn('Run now'), reload = btn('Reload lists', 'mini');
   f.append(save, ' ', runNow, ' ', reload);
   f.onsubmit = async ev => {
     ev.preventDefault();
     const ex = kind => [...f.querySelectorAll(`input[data-kind="${kind}"]`)].filter(x => !x.checked).map(x => x.dataset.key);
-    const body = {enabled: on.checked, keywords_per_run: kpr.value, max_delay_min: delay.value, daily_request_cap: cap.value,
+    const body = {enabled: on.checked, keywords_per_run: kpr.value, top_n: topn.value, max_delay_min: delay.value, daily_request_cap: cap.value,
       run_times: [...tbox.querySelectorAll('input')].map(i => i.value),
-      exclude_pins: S.sheet ? ex('pin') : c.exclude_pins, exclude_keywords: S.sheet ? ex('keyword') : c.exclude_keywords};
+      exclude_pins: S.lists ? ex('pin') : c.exclude_pins, exclude_keywords: S.lists ? ex('keyword') : c.exclude_keywords};
     try { S = await api('/schedule', body); drawSched('Saved.', true); } catch (e) { say('Not saved: ' + e.message); }
   };
   runNow.onclick = async () => {
     try { await api('/schedule/run', {}); say('Started. Each keyword takes about 25 minutes; reload the page to follow it.', true); setTimeout(loadSched, 3000); }
     catch (e) { say(e.message); }
   };
-  reload.onclick = async () => { try { S = await api('/schedule/reload', {}); drawSched('Reloaded from the sheet.', true); } catch (e) { say(e.message); } };
+  reload.onclick = async () => { try { S = await api('/schedule/reload', {}); drawSched('Reloaded lists.', true); } catch (e) { say(e.message); } };
   parts.push(f);
 
   const kind = el('select'); ['csv', 'json'].forEach(k => { const o = el('option', k.toUpperCase()); o.value = k; kind.append(o); });
@@ -314,12 +316,12 @@ def recent_runs(limit=100):
     return runs
 
 
-def schedule_payload(sheet_error=""):
-    sheet = None
+def schedule_payload(lists_error=""):
+    lists = None
     try:
-        sheet = sweep.get_sheet(fresh=not (sweep.DIR / "sheet.json").exists())
+        lists = sweep.get_lists(fresh=not (sweep.DIR / "lists.json").exists())
     except RuntimeError as exc:
-        sheet_error = sheet_error or str(exc)
+        lists_error = lists_error or str(exc)
     state = sweep.load_state()
     t = sweep.now()
     pause = state.get("pause_until")
@@ -329,7 +331,7 @@ def schedule_payload(sheet_error=""):
     if plan and plan.get("date") != t.date().isoformat():
         plan = None
     return {
-        "config": sweep.load_config(), "sheet": sheet, "sheet_error": sheet_error,
+        "config": sweep.load_config(), "lists": lists, "lists_error": lists_error,
         "running": sweep.lock_holder(), "tripped": state.get("tripped"), "pause_until": pause,
         "requests_today": state.get("requests", {}).get(t.date().isoformat(), 0),
         "plan": plan, "runs": recent_runs(),
@@ -482,9 +484,9 @@ class Handler(BaseHTTPRequestHandler):
     def post_reload(self, data):
         error = ""
         try:
-            sweep.write_json(sweep.DIR / "sheet.json", sweep.load_sheet())
-        except Exception as exc:
-            error = f"Reload from sheet failed: {exc!r}"
+            sweep.write_json(sweep.DIR / "lists.json", sweep.load_lists())
+        except Exception as exc:  # the message names scrape/supabase.env at most, never the key
+            error = f"Reload lists failed: {exc}"
         self.send(200, json.dumps(schedule_payload(error)))
 
 
