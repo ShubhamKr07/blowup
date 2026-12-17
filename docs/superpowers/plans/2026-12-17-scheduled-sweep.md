@@ -1422,7 +1422,7 @@ PORTAL=$!; sleep 2; B=http://127.0.0.1:8791
 curl -s -o /dev/null -w 'GET / %{http_code}\n' $B/
 curl -s -X POST -H 'Content-Type: application/json' -d '{"query":""}' $B/run; echo
 curl -s -X POST -H 'Content-Type: application/json' -d '{"query":"x","pin_code":"12ab"}' $B/run; echo
-curl -s -o /dev/null -w 'traversal %{http_code}\n' --path-as-is $B/files/../render.yaml
+curl -s -o /dev/null -w 'traversal %{http_code}\n' --path-as-is $B/files/../.gitignore
 curl -s -o /dev/null -w 'sweep traversal %{http_code}\n' --path-as-is $B/sweeps/../config.json
 curl -s $B/schedule | .venv/bin/python -c "import json,sys; d=json.load(sys.stdin); print(len(d['sheet']['pins']), len(d['sheet']['keywords']), d['config']['enabled'], d['sheet_error'])"
 curl -s -X POST -H 'Content-Type: application/json' -d '{"run_times":["25:00"]}' $B/schedule; echo

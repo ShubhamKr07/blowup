@@ -1,8 +1,8 @@
-"""Local portal to configure and run blinkit_httpx.py. Stdlib only.
+"""Local portal to configure and run blinkit_httpx.py, and to set up the scheduled sweep. Stdlib plus httpx.
 
 Run locally with the project venv (system Python gets 403s from Blinkit):
     .venv/bin/python blinkit_portal/portal.py   then open http://127.0.0.1:8787/
-On Render: PORT is set by the platform; PORTAL_PASSWORD is required (HTTP Basic auth, any username).
+Listens on 127.0.0.1 only. Optional: PORT (default 8787); PORTAL_PASSWORD turns on HTTP Basic auth (any username).
 """
 import base64
 import csv
@@ -25,7 +25,7 @@ SCRIPT = Path(__file__).resolve().parent.parent / "scrape" / "blinkit_httpx.py"
 PYTHON = sys.executable  # same interpreter (and httpx) that runs the portal
 OUT_DIR = SCRIPT.parent.resolve()
 PORT = int(os.environ.get("PORT", 8787))
-HOST = "0.0.0.0" if "PORT" in os.environ else "127.0.0.1"
+HOST = "127.0.0.1"
 PASSWORD = os.environ.get("PORTAL_PASSWORD", "")
 FILE_RE = re.compile(r"^response_[A-Za-z0-9_.\-]+\.(json|txt|csv)$")
 TYPES = {"json": "application/json", "txt": "text/plain", "csv": "text/csv"}
@@ -489,7 +489,5 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    if os.environ.get("RENDER") and not PASSWORD:
-        sys.exit("PORTAL_PASSWORD must be set on Render; refusing to start an open portal.")
     print(f"Portal: http://{HOST}:{PORT}/")
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

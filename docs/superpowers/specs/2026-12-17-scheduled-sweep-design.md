@@ -63,7 +63,7 @@ Files, all under `scrape/sweeps/` (git-ignored):
 
 ### 4.2 Portal: Schedule section (`blinkit_portal/portal.py`)
 
-New section under the existing search form, local use only (on Render it says the bridge is not configured):
+New section under the existing search form:
 
 - On/off switch, **Run now**, status line (next planned run, paused until, running since with PID, Blinkit requests today out of the ceiling).
 - When the breaker has tripped: a red notice with the time and last error, and a **Resume** button (section 4.1).
