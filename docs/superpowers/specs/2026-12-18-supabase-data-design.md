@@ -31,13 +31,19 @@ Tables (schema `public`):
 - `pins`: `pin text primary key`, `region text`, `city text`, `area text`, `search boolean not null default true`.
 - `keywords`: `keyword text primary key`, `category text`, `active boolean not null default true`.
 - `settings`: a single row (`id int primary key check (id = 1)`), `top_n int not null check (top_n between 1 and 50)`.
-- `runs`: `run_id text primary key` (`YYYY-MM-DD_HHMMSS`), `started_at timestamptz`, `ended_at timestamptz`, `keywords text[]`, `pins int`, `rows int`, `status text check (status in ('done','capped','blocked','partial','error'))`, `blinkit_requests int`, `nominatim_requests int`, `errors int`, `left_out jsonb`, `error text`, `pushed_at timestamptz default now()`.
-- `results`: one row per product slot. `run_id text not null references runs on delete cascade`, then one column per entry of `raw_response_model.COLUMNS` in snake_case (`pin_code`, `slot`, `selling_price_rs`, `sponsored`, …). Types: `observed_at timestamptz` (from "Timestamp", India time), `slot int`, prices, discounts, rating and inventory as `numeric`/`int`, the Y/N columns as `boolean`, everything else `text`. Empty strings become null. Primary key `(run_id, pin_code, keyword, slot)`.
+- `runs`: `run_id text primary key` (`YYYY-MM-DD_HHMMSS`), `started_at timestamptz`, `ended_at timestamptz`, `keywords text[]`, `pins int`, `rows int`, `status text check (status in ('done','capped','blocked','partial','error'))`, `blinkit_requests int`, `nominatim_requests int`, `errors int`, `left_out jsonb`, `error text`, `files_missing boolean not null default false` (the run is known from `runs.jsonl` but its rows file is gone; section 4), `pushed_at timestamptz` (set only by `push_run`, when the run and all its rows are in).
+- `results`: one row per product slot. `run_id text not null references runs on delete cascade`, then one column per entry of `raw_response_model.COLUMNS` in snake_case (`pin_code`, `slot`, `selling_price_rs`, `sponsored`, …). Types: `observed_at timestamptz` (from "Timestamp", which the extractor writes without a zone; the push sends it with an explicit `+05:30` offset, so the database never guesses a zone), `slot int`, prices, discounts, rating and inventory as `numeric`/`int`, the Y/N columns as `boolean`, everything else `text`. Empty strings become null. Primary key `(run_id, pin_code, keyword, slot)`.
+- Function `push_run(run jsonb, rows jsonb) returns int`: in one transaction, upserts the `runs` row, deletes that run's `results`, inserts the given rows, sets `pushed_at = now()`, and returns the row count. Either the run and all its rows are in, or nothing changed: Supabase never shows a half-pushed run. `execute` is revoked from `anon` and `authenticated`; only the secret key can call it. A run at the defaults is at most about 2,000 rows (20 PINs × 10 keywords × 10 slots), one request.
 - Indexes: `results (keyword, observed_at)`, `results (brand)`, `results (pin_code)` for the dashboard's filters.
 
 The column mapping (sheet header to column name and type) lives in one dict in code, next to `COLUMNS`, so the CSV, the JSON and the database never drift.
 
-**Access.** Row level security is on for every table with no policies, so the public (anon) key reads and writes nothing. The Mac uses the project's secret (service role) key, which bypasses row level security. Part 2 adds read policies for the owner's login. The key and URL live in `scrape/supabase.env` (git-ignored, never printed or logged), like `bridge/.env` today.
+**Access.** Row level security is on for every table with no policies, so the public (anon) key reads and writes nothing. The Mac uses the project's secret (service role) key, which bypasses row level security. Part 2 adds read policies for the owner's login. **Key custody.** The secret key can read, change and delete everything, so it stays on this Mac only:
+
+- It lives in `scrape/supabase.env` with the project URL: git-ignored, file mode `600` (readable by the owner's account only). The sweep refuses to start a push if the file is readable by others, with a message saying how to fix it.
+- It never appears in portal pages or replies, logs, `runs.jsonl`, error messages or the repo. Errors name the file, never its contents.
+- The web app (parts 2 to 4) never holds it. The web app uses the owner's Supabase login and the public key, limited by row level security policies added in part 2 (read only for the owner's account).
+- If it leaks: create a new secret key in the Supabase dashboard (API keys), put it in `supabase.env`, then delete the old key there. Nothing else changes.
 
 **Volume.** About 800 rows a day at the default settings, roughly 300 MB a year with every column: about 1.5 years on the free 500 MB. Watch it from the Supabase dashboard; trim columns or upgrade before it fills.
 
@@ -47,16 +53,22 @@ The column mapping (sheet header to column name and type) lives in one dict in c
 
 **Lists from Supabase.** `get_lists(fresh)` replaces `get_sheet(fresh)` and returns the same shape (`pins`, `keywords`, `top_n`, `loaded`): pins with `search = true`, keywords with `active = true`, `top_n` from `settings`. Read over Supabase's REST API with `httpx` (no new dependency). The result is saved as `scrape/sweeps/lists.json`; any failure (network, paused project, bad reply) falls back to that saved copy, and with no copy the run fails to start as today (an `error` record). `load_sheet`, `bridge_env` and `sheet.json` leave the sweep.
 
-**Push after every run.** After a run writes its files and its `runs.jsonl` line, it pushes:
+**Push after every run.** After a run writes its files and its `runs.jsonl` line, it makes one call to `push_run` (Supabase REST, `/rest/v1/rpc/push_run`) with the run record and all its rows. A repeat push replaces the run's rows with the same rows, so it changes nothing.
 
-1. upsert the `runs` row;
-2. upsert its `results` rows in batches of 500 (`on_conflict` on the primary key, so a repeat push changes nothing).
+A failed push is logged and never changes the run's status, the breaker or the daily ceiling.
 
-Run IDs waiting to be pushed are kept in state (`unpushed`, a list, changed under the state lock). A run is added before its push and removed only when both steps succeed. A failed push is logged and never changes the run's status, the breaker or the daily ceiling.
+**What still needs pushing.** There is no waiting list. `runs.jsonl` is the source of truth: a run needs pushing when its ID is in `runs.jsonl` but not in `pushed` in state (a list of run IDs, changed under the state lock, added to only after `push_run` succeeds). So a crash at any moment, even between saving a run's files and pushing it, leaves the run findable: the next tick sends it. The 4 runs from before this change are found the same way, with no special first-start step.
 
-**Retry.** Every tick, after its own decision, pushes up to 5 waiting runs, oldest first, reading their rows from `runs/<run_id>.json` and their record from `runs.jsonl`. A run whose files are gone is dropped from the list with a log line. `--push` does the same by hand.
+**Retry.** Every tick, after its own decision, pushes up to 5 unpushed runs, oldest first, reading each run's record from `runs.jsonl` and its rows from `runs/<run_id>.json`. `--push` does the same by hand, with no limit, and prints one line per run.
 
-**First start.** When state has no `unpushed` key, it is filled with every run ID in `runs.jsonl`, so the 4 existing runs are pushed once.
+Runs with status `error` (failed to start) have no rows file by design; they are pushed with their record and no rows, never flagged.
+
+**Missing files: never dropped.** If any other run's `runs/<run_id>.json` is gone or unreadable, the run is not dropped and its rows are not guessed. It is flagged everywhere the owner looks:
+
+- Supabase: `push_run` is called with the run record, no rows and `files_missing = true`, so the run exists in `runs` and the part 2 dashboard can show it as "data missing". The run counts as pushed, and its ID is also kept in `files_missing` in state (cleared when it is re-sent in full).
+- `sweep.log`: one line when the problem is first found ("Run <id>: rows file missing; pushed as files_missing"), not every tick.
+- Portal runs table: the run shows "files missing" in red instead of a download link.
+- If the file comes back (restored from a backup), `--push --run <run_id>` sends it again: `push_run` replaces the run's rows and clears `files_missing`.
 
 **Seeding.** `scripts/supabase/seed_lists.py` reads today's lists from the sheet once (through the bridge, as `load_sheet` does now) and upserts them into `pins`, `keywords` and `settings`. Run once by hand; it prints counts only. After it, nothing reads the sheet.
 
@@ -64,22 +76,26 @@ Run IDs waiting to be pushed are kept in state (`unpushed`, a list, changed unde
 
 - The Schedule section's PIN and keyword checklists come from `get_lists`. "Reload from sheet" becomes "Reload lists" (`POST /schedule/reload` reads Supabase and saves `lists.json`).
 - Ticking a PIN or keyword off in the portal still writes the local exclude lists in `config.json`. Switching one off for good (`search` / `active` false) is done in Supabase's table editor until part 3 adds edit screens.
-- The runs table shows a "not pushed" mark for runs still waiting.
+- The runs table marks each run: "not pushed" (grey) while it waits, "files missing" (red, no download) when its rows file is gone (section 4).
 
 ## 6. Failure handling
 
-- Supabase down or paused: runs still happen and save files; lists come from `lists.json`; pushes wait in `unpushed` and go out when it is back.
+- Supabase down or paused: runs still happen and save files; lists come from `lists.json`; unpushed runs go out on the first tick after it is back.
+- Crash between saving a run and pushing it: the run is in `runs.jsonl` and not in `pushed`, so the next tick sends it.
 - A push sending rows that break a column type (e.g. a price that is not a number): the mapping turns unparseable numbers into null and logs once per run, so one bad cell never blocks a run's push.
+- A push that fails partway (timeout, crash): `push_run` is one transaction, so nothing of that run is saved and the whole run is sent again later.
 - Key missing or wrong (HTTP 401/403 from Supabase): logged with a plain message ("Supabase key missing or rejected: check scrape/supabase.env"); runs continue.
 
 ## 7. Testing
 
-1. `--selftest` (offline, fake Supabase replies): lists read and fallback to `lists.json`; push of a run (runs row then results in batches); a repeated push sends the same rows with `on_conflict` (no duplicates); a failed push leaves the run in `unpushed` and the next tick retries it; first start fills `unpushed` from `runs.jsonl`; type mapping (Y/N to boolean, empty to null, bad number to null).
+1. `--selftest` (offline, fake Supabase replies): lists read and fallback to `lists.json`; push of a run (one `push_run` call carrying the run and all its rows); a repeated push sends the same payload; a failed push leaves the run unpushed and the next tick retries it; a run saved to `runs.jsonl` but never pushed (simulated crash) is found and sent by the next tick; a run whose rows file is missing is pushed with `files_missing` and no rows, logged once, and re-sent in full by `--push --run` once the file is back; the retry sends at most 5 per tick, oldest first; type mapping (Y/N to boolean, empty to null, bad number to null, "Timestamp" sent as `…+05:30`); the push refuses a `supabase.env` readable by others.
 2. Live: create the project; apply the migration; run `seed_lists.py` (20 PINs, 72 keywords, top_n 10 in Supabase); `GET /schedule` shows the same counts from Supabase.
 3. Live: the 4 existing runs are pushed (`runs` has 4 rows, `results` has 80 = 30 + 20 + 0 + 30).
 4. Live: one real run (1 keyword, 3 PINs) lands in `results` once; pushing it again leaves the count unchanged.
-5. Live: with a wrong key in `supabase.env`, a run still finishes `done`, stays in `unpushed`, and goes out after the key is fixed.
-6. From the anon key, `select` on every table returns no rows (row level security holds).
+5. Live: with a wrong key in `supabase.env`, a run still finishes `done`, stays unpushed, and goes out after the key is fixed.
+6. From the anon key, `select` on every table returns no rows and calling `push_run` is refused (row level security and the revoked `execute` hold).
+7. Live: a run's `observed_at` values read back as the India time shown in its CSV (e.g. `21:26:47` in the CSV is `2026-12-17 21:26:47+05:30`).
+8. Live, failure: a `push_run` call whose rows include one row with a duplicate primary key fails as a whole; `runs` and `results` for that run are unchanged.
 
 ## 8. Limits
 
