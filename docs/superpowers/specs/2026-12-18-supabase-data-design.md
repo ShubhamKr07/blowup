@@ -1,6 +1,6 @@
 # Part 1 of 4: scheduled-sweep data in Supabase
 
-Status: design for owner review, 2026-12-18. Builds on the scheduled sweep (`2026-12-17-scheduled-sweep-design.md`).
+Status: design for owner review, 2026-12-18; revised the same day with owner decisions (Top N as a schedule setting, keyword rotation by category rank, duplicate rows dropped). Builds on the scheduled sweep (`2026-12-17-scheduled-sweep-design.md`).
 
 ## 1. What and why
 
@@ -29,11 +29,10 @@ One new Supabase project, `blinkit-data`, Mumbai. The schema is kept in the repo
 Tables (schema `public`):
 
 - `pins`: `pin text primary key`, `region text`, `city text`, `area text`, `search boolean not null default true`.
-- `keywords`: `keyword text primary key`, `category text`, `active boolean not null default true`.
-- `settings`: a single row (`id int primary key check (id = 1)`), `top_n int not null check (top_n between 1 and 50)`.
-- `runs`: `run_id text primary key` (`YYYY-MM-DD_HHMMSS`), `started_at timestamptz`, `ended_at timestamptz`, `keywords text[]`, `pins int`, `rows int`, `status text check (status in ('done','capped','blocked','partial','error'))`, `blinkit_requests int`, `nominatim_requests int`, `errors int`, `left_out jsonb`, `error text`, `files_missing boolean not null default false` (the run is known from `runs.jsonl` but its rows file is gone; section 4), `pushed_at timestamptz` (set only by `push_run`, when the run and all its rows are in).
+- `keywords`: `keyword text primary key`, `category text`, `category_rank int` (the category's place in the rotation order; section 4), `active boolean not null default true`.
+- `runs`: `run_id text primary key` (`YYYY-MM-DD_HHMMSS`), `started_at timestamptz`, `ended_at timestamptz`, `keywords text[]`, `pins int`, `rows int`, `status text check (status in ('done','capped','blocked','partial','error'))`, `blinkit_requests int`, `nominatim_requests int`, `errors int`, `left_out jsonb`, `error text`, `duplicates_dropped int not null default 0` (section 4), `files_missing boolean not null default false` (the run is known from `runs.jsonl` but its rows file is gone; section 4), `pushed_at timestamptz` (set only by `push_run`, when the run and all its rows are in).
 - `results`: one row per product slot. `run_id text not null references runs on delete cascade`, then one column per entry of `raw_response_model.COLUMNS` in snake_case (`pin_code`, `slot`, `selling_price_rs`, `sponsored`, …). Types: `observed_at timestamptz` (from "Timestamp", which the extractor writes without a zone; the push sends it with an explicit `+05:30` offset, so the database never guesses a zone), `slot int`, prices, discounts, rating and inventory as `numeric`/`int`, the Y/N columns as `boolean`, everything else `text`. Empty strings become null. Primary key `(run_id, pin_code, keyword, slot)`.
-- Function `push_run(run jsonb, rows jsonb) returns int`: in one transaction, upserts the `runs` row, deletes that run's `results`, inserts the given rows, sets `pushed_at = now()`, and returns the row count. Either the run and all its rows are in, or nothing changed: Supabase never shows a half-pushed run. `execute` is revoked from `anon` and `authenticated`; only the secret key can call it. A run at the defaults is at most about 2,000 rows (20 PINs × 10 keywords × 10 slots), one request.
+- Function `push_run(run jsonb, rows jsonb) returns int`: in one transaction, refuses the whole call before any write if any row's `run_id` is not the run's (a missing one counts as different), then upserts the `runs` row, deletes that run's `results`, inserts the given rows, sets `pushed_at = now()`, and returns the row count. Either the run and all its rows are in, or nothing changed: Supabase never shows a half-pushed run. `execute` is revoked from `anon` and `authenticated`; only the secret key can call it. A run at the defaults is at most about 2,000 rows (20 PINs × 10 keywords × 10 slots), one request.
 - Indexes: `results (keyword, observed_at)`, `results (brand)`, `results (pin_code)` for the dashboard's filters.
 
 The column mapping (sheet header to column name and type) lives in one dict in code, next to `COLUMNS`, so the CSV, the JSON and the database never drift.
@@ -51,7 +50,9 @@ The column mapping (sheet header to column name and type) lives in one dict in c
 
 ## 4. Sweep changes (`scrape/scheduled_sweep.py`)
 
-**Lists from Supabase.** `get_lists(fresh)` replaces `get_sheet(fresh)` and returns the same shape (`pins`, `keywords`, `top_n`, `loaded`): pins with `search = true`, keywords with `active = true`, `top_n` from `settings`. Read over Supabase's REST API with `httpx` (no new dependency). The result is saved as `scrape/sweeps/lists.json`; any failure (network, paused project, bad reply) falls back to that saved copy, and with no copy the run fails to start as today (an `error` record). `load_sheet`, `bridge_env` and `sheet.json` leave the sweep.
+**Lists from Supabase.** `get_lists(fresh)` replaces `get_sheet(fresh)` and returns the same shape (`pins`, `keywords`, `top_n`, `loaded`): pins with `search = true`, keywords with `active = true` in rotation order (`order=category_rank,keyword`: by category in the portal's current order, then A to Z inside each category), and `top_n` from the schedule settings in `scrape/sweeps/config.json` (not from Supabase; section 5). The keyword cursor keeps counting from where it is, so the first run after the switch picks up at the same index in the new order. Read over Supabase's REST API with `httpx` (no new dependency). The result is saved as `scrape/sweeps/lists.json`; any failure (network, paused project, bad reply) falls back to that saved copy, and with no copy the run fails to start as today (an `error` record). `load_sheet`, `bridge_env` and `sheet.json` leave the sweep.
+
+**Duplicate rows.** If a run has more than one row for the same PIN code, keyword and slot, `run()` keeps the first and drops the rest before it writes any file, so the CSV, the JSON and the database agree. The `runs.jsonl` record gets `duplicates_dropped` (0 normally; an older line without it counts as 0), and `sweep.log` gets one line "Run <id>: dropped N duplicate rows" only when N > 0. The count goes to `runs.duplicates_dropped`.
 
 **Push after every run.** After a run writes its files and its `runs.jsonl` line, it makes one call to `push_run` (Supabase REST, `/rest/v1/rpc/push_run`) with the run record and all its rows. A repeat push replaces the run's rows with the same rows, so it changes nothing.
 
@@ -70,13 +71,14 @@ Runs with status `error` (failed to start) have no rows file by design; they are
 - Portal runs table: the run shows "files missing" in red instead of a download link.
 - Manual retry, from the portal or the command line: the **Retry push** button next to the red mark, or `scheduled_sweep.py --push --run <run_id>`, sends that one run again. If its rows file is back (restored from a backup), `push_run` replaces the run's rows, clears `files_missing` in Supabase and in state, and the red mark goes; if the file is still missing, it prints that and changes nothing.
 
-**Seeding.** `scripts/supabase/seed_lists.py` reads today's lists from the sheet once (through the bridge, as `load_sheet` does now) and upserts them into `pins`, `keywords` and `settings`. Run once by hand; it prints counts only. After it, nothing reads the sheet.
+**Seeding.** `scripts/supabase/seed_lists.py` reads today's lists from the sheet once (through the bridge, as `load_sheet` does now) and upserts them into `pins` and `keywords`. Each keyword's `category_rank` is the order in which its category first appears in the sheet's sweep keyword list (today: Beauty & personal care 1, Health & supplements 2, Healthy & premium food 3, Functional beverages 4, Baby care 5, Pet care 6, Home & cleaning 7, Electronics accessories 8, Sexual wellness 9). Top N is not seeded: it is a schedule setting (section 5). Run once by hand; it prints counts only. After it, nothing reads the sheet.
 
 ## 5. Portal changes (`blinkit_portal/portal.py`)
 
-- The Schedule section's PIN and keyword checklists come from `get_lists`. "Reload from sheet" becomes "Reload lists" (`POST /schedule/reload` reads Supabase and saves `lists.json`).
+- The Schedule section's PIN and keyword checklists come from `get_lists`; keyword groups follow the rotation order (`category_rank`). "Reload from sheet" becomes "Reload lists" (`POST /schedule/reload` reads Supabase and saves `lists.json`).
+- **Top N** (products kept per search, 1 to 50, default 10) is a number field in the Schedule settings, saved in `config.json` next to `keywords_per_run`.
 - Ticking a PIN or keyword off in the portal still writes the local exclude lists in `config.json`. Switching one off for good (`search` / `active` false) is done in Supabase's table editor until part 3 adds edit screens.
-- The runs table marks each run: "not pushed" (grey) while it waits, "files missing" (red, no download) when its rows file is gone (section 4).
+- The runs table marks each run: "not pushed" (grey) while it waits, "files missing" (red, no download) when its rows file is gone (section 4), and a small note "N duplicates dropped" when `duplicates_dropped` > 0.
 - A run marked "files missing" has a **Retry push** button. It calls `POST /schedule/push` with `{"run_id": …}` (JSON, behind the portal's password like every POST). The portal checks the ID against the run ID pattern and `runs.jsonl`, then calls the same push function as `--push --run` and shows its result: "Pushed: N rows", or "Rows file still missing; nothing changed", or the push error. One push at a time: a second click while one is going gets "push already in progress".
 
 ## 6. Failure handling
@@ -89,14 +91,14 @@ Runs with status `error` (failed to start) have no rows file by design; they are
 
 ## 7. Testing
 
-1. `--selftest` (offline, fake Supabase replies): lists read and fallback to `lists.json`; push of a run (one `push_run` call carrying the run and all its rows); a repeated push sends the same payload; a failed push leaves the run unpushed and the next tick retries it; a run saved to `runs.jsonl` but never pushed (simulated crash) is found and sent by the next tick; a run whose rows file is missing is pushed once with `files_missing` and no rows, logged once, and not sent again by ticks; `--push --run` re-sends it in full once the file is back, and changes nothing while it is still missing; `POST /schedule/push` rejects an unknown or malformed run ID with 400; the retry sends at most 5 per tick, oldest first; type mapping (Y/N to boolean, empty to null, bad number to null, "Timestamp" sent as `…+05:30`); the push refuses a `supabase.env` readable by others.
-2. Live: create the project; apply the migration; run `seed_lists.py` (20 PINs, 72 keywords, top_n 10 in Supabase); `GET /schedule` shows the same counts from Supabase.
+1. `--selftest` (offline, fake Supabase replies): Top N setting (default 10, 1 to 50); lists read in rotation order with `top_n` from config, and fallback to `lists.json`; duplicate rows dropped before the files are written (first kept, counted in the record, logged once); push of a run (one `push_run` call carrying the run and all its rows); a repeated push sends the same payload; a failed push leaves the run unpushed and the next tick retries it; a run saved to `runs.jsonl` but never pushed (simulated crash) is found and sent by the next tick; a run whose rows file is missing is pushed once with `files_missing` and no rows, logged once, and not sent again by ticks; `--push --run` re-sends it in full once the file is back, and changes nothing while it is still missing; `POST /schedule/push` rejects an unknown or malformed run ID with 400; the retry sends at most 5 per tick, oldest first; type mapping (Y/N to boolean, empty to null, bad number to null, "Timestamp" sent as `…+05:30`); the push refuses a `supabase.env` readable by others.
+2. Live: create the project; apply the migration; run `seed_lists.py` (20 PINs and 72 keywords in Supabase, categories ranked 1 to 9); `GET /schedule` shows the same counts from Supabase and Top N 10 from the settings.
 3. Live: the 4 existing runs are pushed (`runs` has 4 rows, `results` has 80 = 30 + 20 + 0 + 30).
 4. Live: one real run (1 keyword, 3 PINs) lands in `results` once; pushing it again leaves the count unchanged.
 5. Live: with a wrong key in `supabase.env`, a run still finishes `done`, stays unpushed, and goes out after the key is fixed.
 6. From the anon key, `select` on every table returns no rows and calling `push_run` is refused (row level security and the revoked `execute` hold).
 7. Live: a run's `observed_at` values read back as the India time shown in its CSV (e.g. `21:26:47` in the CSV is `2026-12-17 21:26:47+05:30`).
-8. Live, failure: a `push_run` call whose rows include one row with a duplicate primary key fails as a whole; `runs` and `results` for that run are unchanged.
+8. Database checks: `supabase/tests/push_run_checks.sql`, a rerunnable script run through the Supabase connector right after the migration (and again with real data in), using a test-only run ID that it deletes at the start and the end; any failed check stops it with an error; no Blinkit requests. It proves: a normal push stores the run and its rows and sets `pushed_at`; a repeat push replaces the rows (same count, new values in); a push whose rows include a duplicate primary key fails as a whole and leaves the run's `runs` row, `results` and `pushed_at` unchanged; a push with a row for another run (or with no run ID) is refused and changes nothing; a push with `files_missing` and no rows leaves 0 results with `files_missing` and `pushed_at` set, and a later full push clears `files_missing`.
 
 ## 8. Limits
 
