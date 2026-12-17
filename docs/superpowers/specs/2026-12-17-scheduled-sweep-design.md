@@ -1,6 +1,6 @@
 # Scheduled Blinkit sweep, set up from the local portal
 
-Status: design for owner review, 2026-12-17; revised the same day for three Codex adversarial review findings (stale lock, no hard daily ceiling or circuit breaker, geocoding left out of the request budget). Builds on the Blinkit portal (`blinkit_portal/portal.py`) and the API scraper (`scrape/blinkit_httpx.py`).
+Status: design for owner review, 2026-12-17; revised the same day for three Codex adversarial review findings (stale lock, no hard daily ceiling or circuit breaker, geocoding left out of the request budget), then for four findings of the Codex review of the plan (state write races, lost failed starts, run ID collisions, a half-written run log). Builds on the Blinkit portal (`blinkit_portal/portal.py`) and the API scraper (`scrape/blinkit_httpx.py`).
 
 ## 1. What and why
 
@@ -44,6 +44,8 @@ Reuses `search`, `coordinates_for_pin` from `blinkit_httpx.py` and `extract_rows
 - `tick()`: what launchd calls every 15 min (section 4.3). If the schedule is on, not paused, and no run is going:
   - The first tick of a day plans the day: for each base time, a random delay of 0 to `max_delay_min` minutes, and about 1 in 7 slots skipped. The plan is stored in state.
   - A planned slot runs at the first tick at or after its start. A slot more than 2 h late (Mac asleep) is marked `missed`, not run.
+  - Slot statuses: `planned`, `skipped`, `missed`, `running` (set once the lock is taken), then `ran`, or `failed` if the run raised. A failed slot is not retried.
+- **Failed start:** if a run cannot start (no sheet from the bridge and no saved copy) or crashes, a `runs.jsonl` record with status `error` and the reason is written, the lock is released, and the error is logged. An `error` run never counts toward the circuit breaker.
 - `--now`: one run right away (Run now); ignores on/off and the 24 h pause, but obeys the lock, the daily ceiling and a tripped breaker.
 - `--selftest`: offline asserts for rotation, day planning, late-slot handling, the block stop, the daily ceiling, the circuit breaker, cold-cache geocoding spacing and lock release (with a fake search and fake geocoder).
 - **Lock:** `scrape/sweeps/run.lock` is held with an OS file lock (`fcntl.flock`, exclusive, non-blocking) for the whole run. The OS releases it when the process ends for any reason, including a crash or `kill -9`, so a stale lock cannot block later runs; the file's mere existence means nothing. While held, the file contains the run's PID, start time and run ID, which the portal shows as "running since …". A tick or Run now that cannot take the lock does nothing and logs "run already in progress". A process suspended by Mac sleep keeps its lock and carries on after wake, which is correct. Each search has a 30 s timeout, so a held lock always belongs to a run that is making progress.
@@ -51,9 +53,11 @@ Reuses `search`, `coordinates_for_pin` from `blinkit_httpx.py` and `extract_rows
 Files, all under `scrape/sweeps/` (git-ignored):
 
 - `config.json`: `enabled`, `keywords_per_run` (1–10), `run_times` (HH:MM, India time), `max_delay_min` (0–180), `daily_request_cap` (1–500, default 100), `exclude_pins`, `exclude_keywords`.
-- `state.json`: keyword cursor, today's plan, `pause_until`, Blinkit requests per India date, `consecutive_failures`, `tripped`. Written by temporary file and rename.
+- `state.json`: keyword cursor, today's plan, `pause_until`, Blinkit requests per India date, `consecutive_failures`, `tripped`. Every change is one read-change-write step under `state.lock` (an OS file lock), written by a temporary file unique to the writer and a rename, so the portal and a run never lose each other's updates. The daily ceiling's check and count are one such step.
+- `state.lock`: held only for the moment of a state change.
+- `sheet.json`: the last sheet read, shown by the portal and used by a run if the bridge fails.
 - `run.lock`: see Lock above.
-- `runs/<YYYY-MM-DD_HHMM>.csv` and `.json` (the same rows), plus `runs.jsonl`: one line per run (start, end, keywords, PINs done, rows, status `done` / `capped` / `blocked` / `partial`, Blinkit and Nominatim request counts, PINs left out, error).
+- `runs/<YYYY-MM-DD_HHMMSS>.csv` and `.json` (the same rows; the run ID carries seconds so two runs in one minute never share files), plus `runs.jsonl`: one line per run (start, end, keywords, PINs done, rows, status `done` / `capped` / `blocked` / `partial` / `error`, Blinkit and Nominatim request counts, PINs left out, error). The portal skips a line that does not parse (half-written by a crash), so the Schedule section always loads.
 - `sweep.log`: launchd's stdout and stderr.
 
 ### 4.2 Portal: Schedule section (`blinkit_portal/portal.py`)
@@ -67,7 +71,7 @@ New section under the existing search form, local use only (on Render it says th
 - Save button. Inputs are checked server-side with the same rules as section 4.1.
 - **Runs** table: start, keywords, PINs, rows, status, and a download per run with a file-type choice: CSV or JSON. A "Download all" combines every run's rows into one file of the chosen type.
 
-Endpoints: `GET /schedule` (config, state, sheet lists, runs), `POST /schedule` (save config), `POST /schedule/run` (Run now, started detached), `POST /schedule/resume` (clear a trip and the pause), `GET /sweeps/<run>.<csv|json>` and `GET /sweeps/all.<csv|json>`.
+Endpoints: `GET /schedule` (config, state, sheet lists, runs), `POST /schedule` (save config), `POST /schedule/run` (Run now, started detached), `POST /schedule/resume` (clear a trip and the pause), `GET /sweeps/<YYYY-MM-DD_HHMMSS>.<csv|json>` and `GET /sweeps/all.<csv|json>`.
 
 ### 4.3 launchd job
 

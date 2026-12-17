@@ -19,7 +19,9 @@
 - Fixed values: gap between Blinkit requests random 30–120 s; Nominatim lookups at least 1.5 s apart; about 1 in 7 slots skipped; a slot more than 2 h late is `missed`; a block pauses scheduled runs 24 h; breaker trips at 2 consecutive failed runs.
 - Settings ranges: `keywords_per_run` 1–10 (default 1), `max_delay_min` 0–180 (default 90), `daily_request_cap` 1–500 (default 100), `run_times` 1–12 `HH:MM` values (default 09:00, 12:30, 16:00, 19:30), schedule starts **off**.
 - Rows keep the existing CSV columns (`raw_response_model.COLUMNS`), Source = `API`, Category and Run ID overwritten from the sheet and the run.
-- Run statuses: `done`, `capped`, `blocked`, `partial`.
+- Run statuses: `done`, `capped`, `blocked`, `partial`, and `error` (the run failed to start or crashed; never counts toward the breaker).
+- Run IDs and run file names: `YYYY-MM-DD_HHMMSS` (India time).
+- Every write to `state.json` goes through `change_state()` under `scrape/sweeps/state.lock`.
 - All run files live under `scrape/sweeps/` (git-ignored).
 - Project rule (CLAUDE.md): invoke `andrej-karpathy-skills:karpathy-guidelines` and `ponytail:ponytail` before writing code; `ponytail:ponytail-review` on the review pass.
 - Commit messages end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
@@ -28,7 +30,6 @@
 
 - The keyword cursor moves forward when a run **starts**. A run cut short (capped, blocked) does not retry its keywords; they come round on the next pass.
 - The last sheet read is saved as `scrape/sweeps/sheet.json`. The portal shows it without calling the bridge each time; a run reloads the sheet and falls back to this copy if the bridge fails.
-- Run files are named `<YYYY-MM-DD_HHMM>` as the spec says. The lock stops overlap, but two runs started in the same minute (for example two capped Run now presses) would share a name; the owner declined that Codex finding.
 
 ## File map
 
@@ -129,9 +130,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
   - `now() -> datetime` (IST), `log(msg: str) -> None`
   - `read_json(path, default)`, `write_json(path, data) -> None` (temp file + `os.replace`)
   - `load_config() -> dict`, `save_config(cfg: dict) -> None`, `validate_config(data) -> dict` (raises `ValueError`)
-  - `load_state() -> dict`, `update_state(**changes) -> dict`
+  - `load_state() -> dict`
+  - `change_state(fn) -> fn's return value`: runs `fn(state)` and saves, all under `DIR/state.lock` (the only way state is written)
+  - `update_state(**changes) -> dict`
+  - `reserve_request(day: str, cap: int) -> bool`: counts one Blinkit request for `day` unless the count has reached `cap`, in one locked step
   - `take_lock(run_id: str) -> file | None`, `lock_holder() -> dict | None`
-  - `selftest() -> None` runs every function named `_t_*` in a fresh temp `DIR`.
+  - `selftest() -> None` runs every function named `_t_*` in a fresh temp `DIR`, with `GEOCODE_CACHE` in the temp folder and `BRIDGE_ENV` pointing at a missing file (so no test can reach the bridge).
 
 - [ ] **Step 1: Ignore the run folder**
 
@@ -161,6 +165,7 @@ import json
 import os
 import random
 import re
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -215,6 +220,20 @@ def _t_config_and_lock():
     update_state(a=1)
     update_state(b=2)
     assert load_state() == {"a": 1, "b": 2}
+
+    def hammer():  # portal and run writing at once must never lose a count
+        for _ in range(50):
+            reserve_request("2026-01-01", 10_000)
+            update_state(other=threading.get_ident())
+
+    workers = [threading.Thread(target=hammer) for _ in range(4)]
+    for w in workers:
+        w.start()
+    for w in workers:
+        w.join()
+    assert load_state()["requests"]["2026-01-01"] == 200
+    assert reserve_request("2026-01-01", 201) is True and reserve_request("2026-01-01", 201) is False
+    assert load_state()["requests"]["2026-01-01"] == 201
     assert lock_holder() is None
     held = take_lock("r1")
     assert held is not None and take_lock("r2") is None
@@ -228,11 +247,11 @@ def _t_config_and_lock():
 
 def selftest():
     import tempfile
-    global DIR, GEOCODE_CACHE
+    global DIR, GEOCODE_CACHE, BRIDGE_ENV
     tests = [f for name, f in list(globals().items()) if name.startswith("_t_")]
     for fn in tests:
         with tempfile.TemporaryDirectory() as d:
-            DIR, GEOCODE_CACHE = Path(d) / "sweeps", Path(d) / "geocode.json"
+            DIR, GEOCODE_CACHE, BRIDGE_ENV = Path(d) / "sweeps", Path(d) / "geocode.json", Path(d) / "no.env"
             fn()
             print("ok", fn.__name__)
     print("selftest passed")
@@ -273,7 +292,7 @@ def write_json(path, data):
     """Write by temporary file and rename, so a crash never leaves half a file."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}-{threading.get_ident()}.tmp")  # unique per writer
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, path)
 
@@ -324,13 +343,36 @@ def load_state():
     return read_json(DIR / "state.json", {})
 
 
+def change_state(fn):
+    """Run fn(state) and save state in one step under state.lock; return fn's result.
+    Every state write goes through here, so the portal and a run never overwrite each other's changes."""
+    DIR.mkdir(parents=True, exist_ok=True)
+    with open(DIR / "state.lock", "a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # released when the file closes, or by the OS if the process dies
+        state = load_state()
+        result = fn(state)
+        write_json(DIR / "state.json", state)
+        return result
+
+
 def update_state(**changes):
-    # ponytail: read-modify-write without a lock; the portal and a run touch different keys, milliseconds apart.
-    # Add a state lock if writes ever collide.
-    state = load_state()
-    state.update(changes)
-    write_json(DIR / "state.json", state)
-    return state
+    def apply(state):
+        state.update(changes)
+        return state
+    return change_state(apply)
+
+
+def reserve_request(day, cap):
+    """Count one Blinkit request for day before it is sent, unless the day's count has reached cap.
+    Check and count are one locked step, so the ceiling holds even with the portal writing at the same time."""
+    def take(state):
+        counts = dict(state.get("requests", {}))
+        if counts.get(day, 0) >= cap:
+            return False
+        counts[day] = counts.get(day, 0) + 1
+        state["requests"] = dict(sorted(counts.items())[-7:])  # keep a week
+        return True
+    return change_state(take)
 
 
 def take_lock(run_id):
@@ -380,7 +422,7 @@ selftest passed
 
 ```bash
 git add .gitignore scrape/scheduled_sweep.py
-git commit -m "feat: scheduled sweep skeleton with config, state and crash-proof flock lock
+git commit -m "feat: scheduled sweep skeleton with locked state, config and crash-proof run lock
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ```
@@ -576,12 +618,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 - Modify: `scrape/scheduled_sweep.py`
 
 **Interfaces:**
-- Consumes: Tasks 2–3; `bh.search`; `raw_response_model.extract_rows(raw, keyword, *, region, city, pin_code, area, timestamp=None, source="App", platform="Blinkit") -> list[dict]`, `write_csv(rows, path)`.
+- Consumes: Tasks 2–3 (`change_state`, `reserve_request`, `update_state`); `bh.search`; `raw_response_model.extract_rows(raw, keyword, *, region, city, pin_code, area, timestamp=None, source="App", platform="Blinkit") -> list[dict]`, `write_csv(rows, path)`.
 - Produces:
   - `blinkit_search(keyword, location) -> (status_code: int, data: dict | None)`
   - `pick_keywords(keywords: list, cursor: int, n: int) -> list`
-  - `count_request(day: str) -> None`
   - `run(sheet, cfg, run_id, *, search_fn=blinkit_search, lookup=None, sleep=time.sleep, clock=now) -> dict` — the `runs.jsonl` record: `run_id, start, end, keywords, pins, rows, status, blinkit_requests, nominatim_requests, left_out, errors, error`
+  - `append_record(record: dict) -> None` (one line to `DIR/runs.jsonl`)
   - `resume() -> None`
   - Files: `DIR/runs/<run_id>.csv`, `DIR/runs/<run_id>.json`, one line appended to `DIR/runs.jsonl`
   - State keys: `cursor`, `requests` (`{"YYYY-MM-DD": n}`, last 7 days), `consecutive_failures`, `pause_until`, `tripped` (`{"at", "error"}` or None)
@@ -699,11 +741,10 @@ def pick_keywords(keywords, cursor, n):
     return [keywords[(cursor + i) % len(keywords)] for i in range(min(n, len(keywords)))]
 
 
-def count_request(day):
-    """Add one Blinkit request to the day's count before it is sent, so a crash cannot undercount."""
-    counts = dict(load_state().get("requests", {}))
-    counts[day] = counts.get(day, 0) + 1
-    update_state(requests=dict(sorted(counts.items())[-7:]))
+def append_record(record):
+    DIR.mkdir(parents=True, exist_ok=True)
+    with open(DIR / "runs.jsonl", "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
 def run(sheet, cfg, run_id, *, search_fn=blinkit_search, lookup=None, sleep=time.sleep, clock=now):
@@ -711,10 +752,14 @@ def run(sheet, cfg, run_id, *, search_fn=blinkit_search, lookup=None, sleep=time
     start = clock()
     pins = [p for p in sheet["pins"] if p["pin"] not in cfg["exclude_pins"]]
     keywords = [k for k in sheet["keywords"] if k["keyword"] not in cfg["exclude_keywords"]]
-    cursor = load_state().get("cursor", 0)
-    chosen = pick_keywords(keywords, cursor, cfg["keywords_per_run"])
-    # The cursor moves at the start: a run cut short does not retry its keywords; they come round next pass.
-    update_state(cursor=(cursor + len(chosen)) % max(len(keywords), 1))
+
+    def advance(state):
+        # The cursor moves at the start: a run cut short does not retry its keywords; they come round next pass.
+        cursor = state.get("cursor", 0)
+        state["cursor"] = (cursor + min(cfg["keywords_per_run"], len(keywords))) % max(len(keywords), 1)
+        return cursor
+
+    chosen = pick_keywords(keywords, change_state(advance), cfg["keywords_per_run"])
     found, geo_requests, left_out = geocode_pins(pins, lookup=lookup or nominatim, sleep=sleep)
     pairs = [(p, k) for p in pins if p["pin"] in found for k in chosen]
     random.shuffle(pairs)
@@ -723,11 +768,9 @@ def run(sheet, cfg, run_id, *, search_fn=blinkit_search, lookup=None, sleep=time
     for i, (p, k) in enumerate(pairs):
         if i:
             sleep(random.uniform(*GAP_S))
-        day = clock().date().isoformat()
-        if load_state().get("requests", {}).get(day, 0) >= cfg["daily_request_cap"]:
+        if not reserve_request(clock().date().isoformat(), cfg["daily_request_cap"]):
             status, error = "capped", f"daily ceiling of {cfg['daily_request_cap']} Blinkit requests reached"
             break
-        count_request(day)
         requests += 1
         where = f"{k['keyword']} @ {p['pin']}"
         try:
@@ -753,19 +796,22 @@ def run(sheet, cfg, run_id, *, search_fn=blinkit_search, lookup=None, sleep=time
         status = "partial" if errors or left_out else "done"
 
     failed = status == "blocked" or errors * 2 > requests > 0
-    changes = {}
-    if failed:
-        changes["consecutive_failures"] = load_state().get("consecutive_failures", 0) + 1
-    elif status in ("done", "capped"):
-        changes["consecutive_failures"] = 0
-    if status == "blocked":
-        changes["pause_until"] = (clock() + PAUSE).isoformat(timespec="seconds")
-    if changes.get("consecutive_failures", 0) >= 2:
-        changes["tripped"] = {"at": clock().isoformat(timespec="seconds"),
-                              "error": error or f"{errors} of {requests} searches failed"}
+
+    def settle(state):  # one locked step: count, pause and trip can't be lost to a concurrent write
+        if failed:
+            state["consecutive_failures"] = state.get("consecutive_failures", 0) + 1
+        elif status in ("done", "capped"):
+            state["consecutive_failures"] = 0
+        if status == "blocked":
+            state["pause_until"] = (clock() + PAUSE).isoformat(timespec="seconds")
+        if failed and state["consecutive_failures"] >= 2:
+            state["tripped"] = {"at": clock().isoformat(timespec="seconds"),
+                                "error": error or f"{errors} of {requests} searches failed"}
+            return True
+        return False
+
+    if change_state(settle):
         save_config({**load_config(), "enabled": False})
-    if changes:
-        update_state(**changes)
 
     runs_dir = DIR / "runs"
     runs_dir.mkdir(parents=True, exist_ok=True)
@@ -777,8 +823,7 @@ def run(sheet, cfg, run_id, *, search_fn=blinkit_search, lookup=None, sleep=time
         "status": status, "blinkit_requests": requests, "nominatim_requests": geo_requests,
         "left_out": left_out, "errors": errors, "error": error,
     }
-    with open(DIR / "runs.jsonl", "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    append_record(record)
     log(f"Run {run_id}: {status}, {len(rows)} rows, {requests} Blinkit + {geo_requests} Nominatim requests"
         + (f"; {error}" if error else ""))
     return record
@@ -814,10 +859,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 - Produces:
   - `plan_day(cfg, day: date, rng=random) -> {"date": "YYYY-MM-DD", "slots": {"HH:MM": {"start": iso, "status": "planned"} | {"status": "skipped"}}}`
   - `due_slot(plan, t: datetime) -> str | None` (marks slots over 2 h late `missed`)
-  - `start_run(run_id, lock) -> dict` (reloads the sheet, runs, always closes the lock)
+  - `new_run_id(t: datetime) -> str` (`YYYY-MM-DD_HHMMSS`)
+  - `start_run(run_id, lock) -> dict` (reloads the sheet, runs, always closes the lock; on any exception appends a `status: "error"` record with the reason, then re-raises)
   - `tick(clock=now, runner=None, rng=random) -> str` (one of `"off"`, `"paused"`, `"nothing due"`, `"run already in progress"`, `"ran slot HH:MM"`)
   - `run_now(runner=None) -> str` (`"breaker tripped: …"`, `"run already in progress"`, `"ran"`)
-  - Slot statuses: `planned`, `skipped`, `missed`, `ran`
+  - Slot statuses: `planned`, `skipped`, `missed`, `running` (lock taken, run going), `ran`, `failed` (the run raised; not retried)
   - CLI: `--tick`, `--now`, `--resume`, `--selftest`
 
 - [ ] **Step 1: Write the failing test**
@@ -857,7 +903,7 @@ def _t_tick():
     assert tick(clock=lambda: at("09:45"), runner=runner, rng=fixed) == "off"
     save_config({**DEFAULT_CONFIG, "enabled": True, "run_times": ["09:44"], "max_delay_min": 0})
     assert tick(clock=lambda: at("09:45"), runner=runner, rng=fixed) == "ran slot 09:44"
-    assert ran == ["2026-01-05_0945"]
+    assert ran == ["2026-01-05_094500"] and load_state()["plan"]["slots"]["09:44"]["status"] == "ran"
     assert tick(clock=lambda: at("09:50"), runner=runner, rng=fixed) == "nothing due"
     update_state(plan=None)
     held = take_lock("other")
@@ -873,6 +919,22 @@ def _t_tick():
     assert run_now(runner=runner).startswith("breaker tripped")
     resume()
     assert tick(clock=lambda: at("09:49"), runner=runner, rng=fixed) == "ran slot 09:44"
+
+    # A run that fails to start is recorded as an error and its slot marked failed, not retried.
+    # The real start_run is used: selftest points BRIDGE_ENV at a missing file and there is no sheet copy.
+    save_config({**DEFAULT_CONFIG, "enabled": True, "run_times": ["10:00"], "max_delay_min": 0})
+    update_state(plan=None)
+    try:
+        tick(clock=lambda: at("10:01"), rng=fixed)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("expected RuntimeError from start_run")
+    assert load_state()["plan"]["slots"]["10:00"]["status"] == "failed"
+    last = json.loads((DIR / "runs.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert last["run_id"] == "2026-01-05_100100" and last["status"] == "error" and "sheet" in last["error"]
+    assert lock_holder() is None                                          # the lock was released
+    assert tick(clock=lambda: at("10:16"), rng=fixed) == "nothing due"
 ```
 
 - [ ] **Step 2: Run to see it fail**
@@ -916,11 +978,32 @@ def due_slot(plan, t):
     return due
 
 
+def new_run_id(t):
+    return t.strftime("%Y-%m-%d_%H%M%S")
+
+
 def start_run(run_id, lock):
+    started = now().isoformat(timespec="seconds")
     try:
         return run(get_sheet(fresh=True), load_config(), run_id)
+    except Exception as exc:
+        # A crash or a failed start shows in the runs table instead of vanishing. Counts are unknown here,
+        # and an error never counts toward the breaker (it is not a Blinkit failure).
+        append_record({"run_id": run_id, "start": started, "end": now().isoformat(timespec="seconds"),
+                       "keywords": [], "pins": 0, "rows": 0, "status": "error", "blinkit_requests": 0,
+                       "nominatim_requests": 0, "left_out": [], "errors": 0, "error": repr(exc)})
+        raise
     finally:
         lock.close()
+
+
+def set_slot(date, key, status):
+    """Set one slot's status, if today's plan still has it (the portal may have replanned meanwhile)."""
+    def apply(state):
+        plan = state.get("plan") or {}
+        if plan.get("date") == date and key in plan.get("slots", {}):
+            plan["slots"][key]["status"] = status
+    change_state(apply)
 
 
 def tick(clock=now, runner=None, rng=random):
@@ -937,13 +1020,17 @@ def tick(clock=now, runner=None, rng=random):
     update_state(plan=plan)
     if key is None:
         return "nothing due"
-    run_id = t.strftime("%Y-%m-%d_%H%M")
+    run_id = new_run_id(t)
     lock = take_lock(run_id)
     if lock is None:
         return "run already in progress"
-    plan["slots"][key]["status"] = "ran"
-    update_state(plan=plan)
-    (runner or start_run)(run_id, lock)
+    set_slot(plan["date"], key, "running")
+    try:
+        (runner or start_run)(run_id, lock)
+    except Exception:
+        set_slot(plan["date"], key, "failed")
+        raise
+    set_slot(plan["date"], key, "ran")
     return f"ran slot {key}"
 
 
@@ -951,7 +1038,7 @@ def run_now(runner=None):
     """Run now: ignores on/off and the 24 h pause; obeys the lock, the ceiling (inside run) and a tripped breaker."""
     if load_state().get("tripped"):
         return "breaker tripped: press Resume in the portal first"
-    run_id = now().strftime("%Y-%m-%d_%H%M")
+    run_id = new_run_id(now())
     lock = take_lock(run_id)
     if lock is None:
         return "run already in progress"
@@ -1010,7 +1097,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
   - `POST /schedule/run` → `{"started": true}` or 409 `{"error"}`
   - `POST /schedule/resume` → payload
   - `POST /schedule/reload` → payload (with `sheet_error` set if the bridge failed)
-  - `GET /sweeps/<YYYY-MM-DD_HHMM>.<csv|json>` and `GET /sweeps/all.<csv|json>` → attachment
+  - `GET /sweeps/<YYYY-MM-DD_HHMMSS>.<csv|json>` and `GET /sweeps/all.<csv|json>` → attachment
 
 - [ ] **Step 1: Imports and constants**
 
@@ -1023,7 +1110,7 @@ import scheduled_sweep as sweep  # noqa: E402
 from raw_response_model import COLUMNS  # noqa: E402
 
 SWEEP_SCRIPT = SCRIPT.parent / "scheduled_sweep.py"
-SWEEP_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}_\d{4}|all)\.(csv|json)$")
+SWEEP_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}_\d{6}|all)\.(csv|json)$")
 ```
 
 - [ ] **Step 2: Payload helpers**
@@ -1032,11 +1119,18 @@ Add after `build_argv()`:
 
 ```python
 def recent_runs(limit=100):
+    """Newest first. A line that does not parse (half-written by a crash) is skipped, so the page always loads."""
     try:
         lines = (sweep.DIR / "runs.jsonl").read_text(encoding="utf-8").splitlines()[-limit:]
     except FileNotFoundError:
         return []
-    return [json.loads(line) for line in reversed(lines) if line.strip()]
+    runs = []
+    for line in reversed(lines):
+        try:
+            runs.append(json.loads(line))
+        except ValueError:
+            continue
+    return runs
 
 
 def schedule_payload(sheet_error=""):
@@ -1346,7 +1440,23 @@ sweep traversal 404
 ```
 (The PIN and keyword counts follow the live sheet.)
 
-- [ ] **Step 9: Commit**
+- [ ] **Step 9: A half-written runs.jsonl line does not break the Schedule section**
+
+Run:
+
+```bash
+cd /Users/shubhamkr/blowup && .venv/bin/python -c "
+import sys, tempfile, pathlib
+sys.path.insert(0, 'blinkit_portal')
+import portal, scheduled_sweep as s
+d = pathlib.Path(tempfile.mkdtemp()); s.DIR = d
+(d / 'runs.jsonl').write_text('{\"run_id\": \"a\"}\n{\"run_id\": \"b\", \"st')
+print([r['run_id'] for r in portal.recent_runs()])"
+```
+
+Expected: `['a']`
+
+- [ ] **Step 10: Commit**
 
 ```bash
 git add blinkit_portal/portal.py
