@@ -1,7 +1,6 @@
 
 import argparse
 import json
-import time
 import httpx
 from pathlib import Path
 from urllib.parse import urljoin
@@ -109,26 +108,16 @@ def coordinates_for_pin(pin_code, city="", region=""):
 
 
 def search(query, location=None):
+    # No session context: the old one claimed a prior "atta" search for every keyword (spec 2026-12-17 section 6).
     params = {
         "q": query,
         "search_type": "type_to_search",
-        "should_send_session_context": "true",
+        "should_send_session_context": "false",
     }
 
     body = {
         "search_string": query,
         "search_type": "type_to_search",
-        "session_context": json.dumps({
-            "searched_entities": [{
-                "search_query": query,
-                "entity": {
-                    "id": 242,
-                    "type": "keyterm",
-                    "name": "atta",
-                },
-                "last_searched_at": int(time.time()),
-            }]
-        }, separators=(",", ":")),
     }
 
     with httpx.Client(
