@@ -213,7 +213,7 @@ def supabase_env():
         key, sep, value = line.partition("=")
         if sep and not key.strip().startswith("#"):
             env[key.strip()] = value.strip().strip("'\"")
-    if not env.get("SUPABASE_URL") or not env.get("SUPABASE_SECRET_KEY"):
+    if not env.get("SUPABASE_URL", "").startswith("https://") or not env.get("SUPABASE_SECRET_KEY"):
         raise SupabaseUnavailable(KEY_MSG)
     return env
 
@@ -462,7 +462,8 @@ def run(sheet, cfg, run_id, *, search_fn=blinkit_search, lookup=None, sleep=time
             log(f"{where}: HTTP {code}, not JSON")
             continue
         got = [r for r in extract_rows(data, k["keyword"], region=p["region"], city=p["city"], pin_code=p["pin"],
-                                       area=p["area"], source="API")
+                                       area=p["area"], source="API",
+                                       timestamp=clock().strftime("%Y-%m-%d %H:%M:%S"))
                if str(r["Slot"]).isdigit() and 1 <= int(r["Slot"]) <= sheet["top_n"]]
         if code != 200 or not got:
             errors += 1
@@ -778,6 +779,17 @@ def _t_lists():
     _supabase_env(mode=0o644)               # readable by others: refused before any request
     n = len(fake.calls)
     assert get_lists(fresh=True) == lists and len(fake.calls) == n
+    SUPABASE_ENV.write_text("SUPABASE_URL=http://example.supabase.co\nSUPABASE_SECRET_KEY=sb_secret_fake\n", encoding="utf-8")
+    SUPABASE_ENV.chmod(0o600)               # plain http: refused, the key is never sent unencrypted
+    n = len(fake.calls)
+    try:
+        supabase("GET", "pins")
+    except SupabaseUnavailable as err:
+        assert str(err) == KEY_MSG
+    else:
+        raise AssertionError("expected SupabaseUnavailable")
+    assert len(fake.calls) == n
+    _supabase_env()
     save_config({**load_config(), "top_n": 5})   # Top N follows the schedule settings, fresh or saved copy
     assert get_lists(fresh=False)["top_n"] == 5 and get_lists(fresh=False)["pins"] == lists["pins"]
     # A bad key file or key never leaks: not in the error, its repr, or the log. 401/403 give the plain key message.
@@ -1181,6 +1193,7 @@ def _t_migration():
     for table in ("pins", "keywords", "runs", "results"):
         assert f"alter table public.{table} enable row level security;" in sql
     assert "create policy" not in sql
+    assert "grant select, insert, update, delete on public.pins, public.keywords, public.runs, public.results to service_role;" in sql
     assert "revoke execute on function public.push_run(jsonb, jsonb) from public, anon, authenticated;" in sql
     assert "every row must belong to run" in sql                  # the run-ID guard
     checks = (HERE.parent / "supabase" / "tests" / "push_run_checks.sql").read_text(encoding="utf-8")

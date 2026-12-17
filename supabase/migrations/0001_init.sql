@@ -94,6 +94,9 @@ create index results_keyword_observed_at on public.results (keyword, observed_at
 create index results_brand on public.results (brand);
 create index results_pin_code on public.results (pin_code);
 
+-- Supabase grants this by default; stated here so the migration does not depend on it.
+grant select, insert, update, delete on public.pins, public.keywords, public.runs, public.results to service_role;
+
 -- Row level security on, no policies: the public (anon) key reads and writes nothing. Part 2 adds read policies.
 alter table public.pins enable row level security;
 alter table public.keywords enable row level security;
