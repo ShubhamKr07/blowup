@@ -29,10 +29,10 @@ Start at 1. Raise it in the portal after a week with no block.
 
 ### 4.1 `scrape/scheduled_sweep.py` (new)
 
-Reuses `search`, `coordinates_for_pin` from `blinkit_httpx.py` and `extract_rows`, `write_csv` from `raw_response_model.py`. No change to either file.
+Reuses `search`, `coordinates_for_pin` from `blinkit_httpx.py` and `extract_rows`, `write_csv` from `raw_response_model.py`. One change to `blinkit_httpx.search`: it stops sending the hard-coded "atta" session context (section 6), which also affects the portal's manual searches.
 
 - `load_sheet()`: bridge `setup` call (URL and secret from `bridge/.env`); returns the PIN rows with Search checks = Y, the sweep keywords and TOPN.
-- `run(config, state)`: picks the next `keywords_per_run` keywords in rotation (skipping excluded ones; the cursor lives in state), shuffles the (PIN, keyword) pairs, and for each one geocodes the PIN (cached), searches, keeps slots 1..TOPN, then sleeps a random 30–120 s. Labels each row with Region, City, PIN code, Area, Category from the sheet.
+- `run(config, state)`: picks the next `keywords_per_run` keywords in rotation (skipping excluded ones; the cursor lives in state), shuffles the (PIN, keyword) pairs, and for each one geocodes the PIN with its City only (cached; the sheet's Region, such as "Delhi NCR", is not a state, and passing it as one makes Nominatim find nothing), searches, keeps slots 1..TOPN, then sleeps a random 30–120 s. Labels each row with Region, City, PIN code, Area, Category from the sheet.
 - **Block stop:** a 403, a 429, or a response that is not JSON ends the run at once. Rows already read are still saved, the run is marked `blocked`, and scheduled runs pause for 24 h (`pause_until` in state). Other errors on one PIN (geocoding failure, timeout) are logged and that PIN is skipped.
 - `tick()`: what launchd calls every 15 min (section 4.3). If the schedule is on, not paused, and no run is going:
   - The first tick of a day plans the day: for each base time, a random delay of 0 to `max_delay_min` minutes, and about 1 in 7 slots skipped. The plan is stored in state.
@@ -75,5 +75,6 @@ Endpoints: `GET /schedule` (config, state, sheet lists, runs), `POST /schedule` 
 ## 6. Limits
 
 - ponytail: one IP and fixed app headers (`blinkit_httpx.py`); if blocks start, lower keywords per run or widen gaps before anything heavier.
-- The request body's session context names "atta" for every keyword (from the original script); results for sunscreen were correct, so it is left as is.
+- **"atta" session context removed (2026-12-17).** The original script told Blinkit every search followed a search for "atta" (keyterm 242). An A/B test ("dog food", PIN 110017, two requests each, interleaved) showed slots 1-9 and the ad slots (1, 5, 9) identical with and without it; only slot 10 varied, and it varied between repeats of the same variant too. No effect was seen, but the sample is small, so searches now send no session context (`should_send_session_context=false`), which matches a fresh shopper.
+- Slot 10 (and probably lower slots generally) rotates between identical requests seconds apart. Single-run differences at the bottom of the top 10 are noise.
 - Runs only while the Mac is awake; slots missed by more than 2 h are dropped, not queued.
