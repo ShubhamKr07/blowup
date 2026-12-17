@@ -68,7 +68,7 @@ Runs with status `error` (failed to start) have no rows file by design; they are
 - Supabase: `push_run` is called with the run record, no rows and `files_missing = true`, so the run exists in `runs` and the part 2 dashboard can show it as "data missing". The run counts as pushed and the ticks never send it again; its ID is also kept in `files_missing` in state for the portal.
 - `sweep.log`: one line when the problem is first found ("Run <id>: rows file missing; pushed as files_missing"), not every tick.
 - Portal runs table: the run shows "files missing" in red instead of a download link.
-- Manual retry: `scheduled_sweep.py --push --run <run_id>` sends that one run again. If its rows file is back (restored from a backup), `push_run` replaces the run's rows, clears `files_missing` in Supabase and in state, and the red mark goes; if the file is still missing, it prints that and changes nothing.
+- Manual retry, from the portal or the command line: the **Retry push** button next to the red mark, or `scheduled_sweep.py --push --run <run_id>`, sends that one run again. If its rows file is back (restored from a backup), `push_run` replaces the run's rows, clears `files_missing` in Supabase and in state, and the red mark goes; if the file is still missing, it prints that and changes nothing.
 
 **Seeding.** `scripts/supabase/seed_lists.py` reads today's lists from the sheet once (through the bridge, as `load_sheet` does now) and upserts them into `pins`, `keywords` and `settings`. Run once by hand; it prints counts only. After it, nothing reads the sheet.
 
@@ -77,6 +77,7 @@ Runs with status `error` (failed to start) have no rows file by design; they are
 - The Schedule section's PIN and keyword checklists come from `get_lists`. "Reload from sheet" becomes "Reload lists" (`POST /schedule/reload` reads Supabase and saves `lists.json`).
 - Ticking a PIN or keyword off in the portal still writes the local exclude lists in `config.json`. Switching one off for good (`search` / `active` false) is done in Supabase's table editor until part 3 adds edit screens.
 - The runs table marks each run: "not pushed" (grey) while it waits, "files missing" (red, no download) when its rows file is gone (section 4).
+- A run marked "files missing" has a **Retry push** button. It calls `POST /schedule/push` with `{"run_id": …}` (JSON, behind the portal's password like every POST). The portal checks the ID against the run ID pattern and `runs.jsonl`, then calls the same push function as `--push --run` and shows its result: "Pushed: N rows", or "Rows file still missing; nothing changed", or the push error. One push at a time: a second click while one is going gets "push already in progress".
 
 ## 6. Failure handling
 
@@ -88,7 +89,7 @@ Runs with status `error` (failed to start) have no rows file by design; they are
 
 ## 7. Testing
 
-1. `--selftest` (offline, fake Supabase replies): lists read and fallback to `lists.json`; push of a run (one `push_run` call carrying the run and all its rows); a repeated push sends the same payload; a failed push leaves the run unpushed and the next tick retries it; a run saved to `runs.jsonl` but never pushed (simulated crash) is found and sent by the next tick; a run whose rows file is missing is pushed once with `files_missing` and no rows, logged once, and not sent again by ticks; `--push --run` re-sends it in full once the file is back, and changes nothing while it is still missing; the retry sends at most 5 per tick, oldest first; type mapping (Y/N to boolean, empty to null, bad number to null, "Timestamp" sent as `…+05:30`); the push refuses a `supabase.env` readable by others.
+1. `--selftest` (offline, fake Supabase replies): lists read and fallback to `lists.json`; push of a run (one `push_run` call carrying the run and all its rows); a repeated push sends the same payload; a failed push leaves the run unpushed and the next tick retries it; a run saved to `runs.jsonl` but never pushed (simulated crash) is found and sent by the next tick; a run whose rows file is missing is pushed once with `files_missing` and no rows, logged once, and not sent again by ticks; `--push --run` re-sends it in full once the file is back, and changes nothing while it is still missing; `POST /schedule/push` rejects an unknown or malformed run ID with 400; the retry sends at most 5 per tick, oldest first; type mapping (Y/N to boolean, empty to null, bad number to null, "Timestamp" sent as `…+05:30`); the push refuses a `supabase.env` readable by others.
 2. Live: create the project; apply the migration; run `seed_lists.py` (20 PINs, 72 keywords, top_n 10 in Supabase); `GET /schedule` shows the same counts from Supabase.
 3. Live: the 4 existing runs are pushed (`runs` has 4 rows, `results` has 80 = 30 + 20 + 0 + 30).
 4. Live: one real run (1 keyword, 3 PINs) lands in `results` once; pushing it again leaves the count unchanged.
