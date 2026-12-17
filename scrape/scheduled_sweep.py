@@ -389,6 +389,105 @@ def resume():
     update_state(tripped=None, pause_until=None, consecutive_failures=0)
 
 
+def plan_day(cfg, day, rng=random):
+    """Today's slots: each base time gets a random 0..max_delay_min delay; about 1 in 7 is skipped."""
+    slots = {}
+    for t in cfg["run_times"]:
+        if rng.random() < SKIP_CHANCE:
+            slots[t] = {"status": "skipped"}
+            continue
+        h, m = map(int, t.split(":"))
+        start = datetime(day.year, day.month, day.day, h, m, tzinfo=IST) + timedelta(
+            minutes=rng.randint(0, cfg["max_delay_min"]))
+        slots[t] = {"start": start.isoformat(timespec="seconds"), "status": "planned"}
+    return {"date": day.isoformat(), "slots": slots}
+
+
+def due_slot(plan, t):
+    """Mark slots more than LATE_LIMIT late as missed; return the earliest slot due at t, or None."""
+    due = None
+    for key in sorted(plan["slots"]):
+        s = plan["slots"][key]
+        if s["status"] != "planned":
+            continue
+        start = datetime.fromisoformat(s["start"])
+        if t < start:
+            continue
+        if t - start > LATE_LIMIT:
+            s["status"] = "missed"
+        elif due is None:
+            due = key
+    return due
+
+
+def new_run_id(t):
+    return t.strftime("%Y-%m-%d_%H%M%S")
+
+
+def start_run(run_id, lock):
+    started = now().isoformat(timespec="seconds")
+    try:
+        return run(get_sheet(fresh=True), load_config(), run_id)
+    except Exception as exc:
+        # A crash or a failed start shows in the runs table instead of vanishing. Counts are unknown here,
+        # and an error never counts toward the breaker (it is not a Blinkit failure).
+        append_record({"run_id": run_id, "start": started, "end": now().isoformat(timespec="seconds"),
+                       "keywords": [], "pins": 0, "rows": 0, "status": "error", "blinkit_requests": 0,
+                       "nominatim_requests": 0, "left_out": [], "errors": 0, "error": repr(exc)})
+        raise
+    finally:
+        lock.close()
+
+
+def set_slot(date, key, status):
+    """Set one slot's status, if today's plan still has it (the portal may have replanned meanwhile)."""
+    def apply(state):
+        plan = state.get("plan") or {}
+        if plan.get("date") == date and key in plan.get("slots", {}):
+            plan["slots"][key]["status"] = status
+    change_state(apply)
+
+
+def tick(clock=now, runner=None, rng=random):
+    """launchd entry: run a due slot if the schedule is on, not paused or tripped, and no run is going."""
+    cfg, state, t = load_config(), load_state(), clock()
+    if not cfg["enabled"] or state.get("tripped"):
+        return "off"
+    if state.get("pause_until") and t < datetime.fromisoformat(state["pause_until"]):
+        return "paused"
+    plan = state.get("plan")
+    if not plan or plan.get("date") != t.date().isoformat():
+        plan = plan_day(cfg, t.date(), rng=rng)
+    key = due_slot(plan, t)
+    update_state(plan=plan)
+    if key is None:
+        return "nothing due"
+    run_id = new_run_id(t)
+    lock = take_lock(run_id)
+    if lock is None:
+        return "run already in progress"
+    set_slot(plan["date"], key, "running")
+    try:
+        (runner or start_run)(run_id, lock)
+    except Exception:
+        set_slot(plan["date"], key, "failed")
+        raise
+    set_slot(plan["date"], key, "ran")
+    return f"ran slot {key}"
+
+
+def run_now(runner=None):
+    """Run now: ignores on/off and the 24 h pause; obeys the lock, the ceiling (inside run) and a tripped breaker."""
+    if load_state().get("tripped"):
+        return "breaker tripped: press Resume in the portal first"
+    run_id = new_run_id(now())
+    lock = take_lock(run_id)
+    if lock is None:
+        return "run already in progress"
+    (runner or start_run)(run_id, lock)
+    return "ran"
+
+
 def _t_config_and_lock():
     assert load_config() == DEFAULT_CONFIG
     good = {**DEFAULT_CONFIG, "enabled": True, "run_times": ["16:00", "09:00", "09:00"], "keywords_per_run": "2"}
@@ -542,6 +641,72 @@ def _t_breaker():
     assert load_state()["consecutive_failures"] == 0 and not load_state().get("pause_until")
 
 
+class _Fixed:
+    """Stand-in for the random module: fixed draws."""
+    def __init__(self, r):
+        self.r = r
+
+    def random(self):
+        return self.r
+
+    def randint(self, a, b):
+        return b
+
+
+def _t_tick():
+    day = datetime(2026, 1, 5, tzinfo=IST).date()
+    at = lambda hm: datetime.fromisoformat(f"2026-01-05T{hm}:00+05:30")  # noqa: E731
+    plan = plan_day({**DEFAULT_CONFIG, "max_delay_min": 30}, day, rng=_Fixed(0.5))
+    assert plan["slots"]["09:00"] == {"start": "2026-01-05T09:30:00+05:30", "status": "planned"}
+    assert all(s["status"] == "skipped" for s in plan_day(DEFAULT_CONFIG, day, rng=_Fixed(0.0))["slots"].values())
+    assert due_slot(plan, at("09:00")) is None
+    assert due_slot(plan, at("09:45")) == "09:00"
+    assert due_slot(plan, at("12:00")) is None and plan["slots"]["09:00"]["status"] == "missed"  # 2.5 h late
+
+    ran = []
+
+    def runner(run_id, lock):
+        ran.append(run_id)
+        lock.close()
+
+    fixed = _Fixed(0.5)
+    assert tick(clock=lambda: at("09:45"), runner=runner, rng=fixed) == "off"
+    save_config({**DEFAULT_CONFIG, "enabled": True, "run_times": ["09:44"], "max_delay_min": 0})
+    assert tick(clock=lambda: at("09:45"), runner=runner, rng=fixed) == "ran slot 09:44"
+    assert ran == ["2026-01-05_094500"] and load_state()["plan"]["slots"]["09:44"]["status"] == "ran"
+    assert tick(clock=lambda: at("09:50"), runner=runner, rng=fixed) == "nothing due"
+    update_state(plan=None)
+    held = take_lock("other")
+    assert tick(clock=lambda: at("09:46"), runner=runner, rng=fixed) == "run already in progress"
+    assert run_now(runner=runner) == "run already in progress"
+    held.close()
+    assert load_state()["plan"]["slots"]["09:44"]["status"] == "planned"  # retried on the next tick
+    update_state(pause_until=at("23:00").isoformat())
+    assert tick(clock=lambda: at("09:47"), runner=runner, rng=fixed) == "paused"
+    assert run_now(runner=runner) == "ran"                                # Run now ignores the pause
+    update_state(pause_until=None, tripped={"at": "x", "error": "y"})
+    assert tick(clock=lambda: at("09:48"), runner=runner, rng=fixed) == "off"
+    assert run_now(runner=runner).startswith("breaker tripped")
+    resume()
+    assert tick(clock=lambda: at("09:49"), runner=runner, rng=fixed) == "ran slot 09:44"
+
+    # A run that fails to start is recorded as an error and its slot marked failed, not retried.
+    # The real start_run is used: selftest points BRIDGE_ENV at a missing file and there is no sheet copy.
+    save_config({**DEFAULT_CONFIG, "enabled": True, "run_times": ["10:00"], "max_delay_min": 0})
+    update_state(plan=None)
+    try:
+        tick(clock=lambda: at("10:01"), rng=fixed)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("expected RuntimeError from start_run")
+    assert load_state()["plan"]["slots"]["10:00"]["status"] == "failed"
+    last = json.loads((DIR / "runs.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert last["run_id"] == "2026-01-05_100100" and last["status"] == "error" and "sheet" in last["error"]
+    assert lock_holder() is None                                          # the lock was released
+    assert tick(clock=lambda: at("10:16"), rng=fixed) == "nothing due"
+
+
 def selftest():
     import tempfile
     global DIR, GEOCODE_CACHE, BRIDGE_ENV
@@ -561,7 +726,15 @@ def main():
         group.add_argument(flag, action="store_true")
     args = ap.parse_args()
     if args.selftest:
-        selftest()
+        return selftest()
+    if args.resume:
+        resume()
+        return log("Resumed: breaker and pause cleared.")
+    try:
+        log(tick() if args.tick else run_now())
+    except Exception as exc:  # launchd has no one watching: leave a readable line before the traceback
+        log(f"Run failed: {exc!r}")
+        raise
 
 
 if __name__ == "__main__":
