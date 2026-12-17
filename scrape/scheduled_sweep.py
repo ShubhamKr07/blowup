@@ -86,7 +86,7 @@ def validate_config(data):
     def whole(key, low, high, label):
         try:
             value = int(data.get(key))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise ValueError(f"{label} must be a whole number.")
         if not low <= value <= high:
             raise ValueError(f"{label} must be between {low} and {high}.")
@@ -516,7 +516,8 @@ def _t_config_and_lock():
     c = validate_config(good)
     assert c["run_times"] == ["09:00", "16:00"] and c["keywords_per_run"] == 2 and c["enabled"] is True
     for bad in ({"keywords_per_run": 0}, {"keywords_per_run": "x"}, {"run_times": ["25:00"]}, {"run_times": []},
-                {"max_delay_min": 181}, {"daily_request_cap": 0}, {"exclude_pins": "110017"}):
+                {"max_delay_min": 181}, {"daily_request_cap": 0}, {"exclude_pins": "110017"},
+                {"keywords_per_run": float("inf")}, {"daily_request_cap": float("inf")}):
         try:
             validate_config({**DEFAULT_CONFIG, **bad})
         except ValueError:

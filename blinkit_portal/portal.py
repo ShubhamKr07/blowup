@@ -373,7 +373,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send(404, json.dumps({"error": "Not found"}))
 
     def send_sweep(self, name):
-        m = SWEEP_FILE_RE.match(name)
+        m = SWEEP_FILE_RE.fullmatch(name)
         if not m:
             return self.send(404, json.dumps({"error": "Not found"}))
         run_id, kind = m.groups()
