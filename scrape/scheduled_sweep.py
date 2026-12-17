@@ -201,16 +201,20 @@ def load_sheet():
     if not d.get("ok"):
         raise RuntimeError(f"bridge setup failed: {d.get('error')} {d.get('details', '')}")
 
+    def text(v):
+        return "" if v is None else str(v).strip()
+
     def yes(v):
-        return str(v).strip().upper() == "Y"
+        return text(v).upper() == "Y"
 
     return {
-        "pins": [{"pin": str(x["PIN code"]).strip(), "region": x["Region"], "city": x["City"], "area": x["Area"]}
+        "pins": [{"pin": text(x["PIN code"]), "region": text(x["Region"]), "city": text(x["City"]),
+                  "area": text(x["Area"])}
                  for x in d["regions"] if yes(x["Search checks? (Y/N)"])],
-        "keywords": [{"keyword": x["Keyword"].strip(), "category": x["Category"]}
+        "keywords": [{"keyword": text(x["Keyword"]), "category": text(x["Category"])}
                      for x in d["keywords"]
-                     if yes(x["Active? (Y/N)"]) and x["Search type"].strip().lower() == "generic"
-                     and not x["Prospect (blank = all in category)"].strip()],
+                     if yes(x["Active? (Y/N)"]) and text(x["Search type"]).lower() == "generic"
+                     and not text(x["Prospect (blank = all in category)"]) and text(x["Keyword"])],
         "top_n": int(d["settings"]["topN"]),
         "loaded": now().isoformat(timespec="seconds"),
     }
@@ -223,7 +227,7 @@ def get_sheet(fresh=True):
             sheet = load_sheet()
             write_json(DIR / "sheet.json", sheet)
             return sheet
-        except (OSError, KeyError, ValueError, RuntimeError, httpx.HTTPError) as exc:
+        except Exception as exc:  # any failure to read or parse the sheet falls back to the saved copy
             log(f"Sheet reload failed, using the last copy: {exc!r}")
     sheet = read_json(DIR / "sheet.json", None)
     if sheet is None:
@@ -335,9 +339,13 @@ def run(sheet, cfg, run_id, *, search_fn=blinkit_search, lookup=None, sleep=time
             errors += 1
             log(f"{where}: {exc!r}")
             continue
-        if code in (403, 429) or data is None:
-            status, error = "blocked", f"HTTP {code}{'' if data is not None else ', not JSON'} for {where}"
+        if code in (403, 429):
+            status, error = "blocked", f"HTTP {code} for {where}"
             break
+        if data is None:
+            errors += 1
+            log(f"{where}: HTTP {code}, not JSON")
+            continue
         got = [r for r in extract_rows(data, k["keyword"], region=p["region"], city=p["city"], pin_code=p["pin"],
                                        area=p["area"], source="API")
                if str(r["Slot"]).isdigit() and 1 <= int(r["Slot"]) <= sheet["top_n"]]
@@ -356,7 +364,7 @@ def run(sheet, cfg, run_id, *, search_fn=blinkit_search, lookup=None, sleep=time
     def settle(state):  # one locked step: count, pause and trip can't be lost to a concurrent write
         if failed:
             state["consecutive_failures"] = state.get("consecutive_failures", 0) + 1
-        elif status in ("done", "capped"):
+        elif status in ("done", "capped") and requests:  # a run that sent nothing says nothing about Blinkit
             state["consecutive_failures"] = 0
         if status == "blocked":
             state["pause_until"] = (clock() + PAUSE).isoformat(timespec="seconds")
@@ -421,8 +429,8 @@ def due_slot(plan, t):
 
 
 def replan_today(cfg, clock=now, rng=random):
-    """Re-plan today after a settings change. Times that already ran, are running, failed or were missed
-    keep their status; only new or still-planned times get fresh random delays."""
+    """Re-plan today after a settings change. Times that already ran, are running, failed, were
+    missed or were skipped keep their status; only new or still-planned times get fresh random delays."""
     t = clock()
 
     def apply(state):
@@ -430,7 +438,7 @@ def replan_today(cfg, clock=now, rng=random):
         fresh = plan_day(cfg, t.date(), rng=rng)
         if old.get("date") == fresh["date"]:
             for key, slot in old.get("slots", {}).items():
-                if key in fresh["slots"] and slot.get("status") in ("ran", "running", "failed", "missed"):
+                if key in fresh["slots"] and slot.get("status") in ("ran", "running", "failed", "missed", "skipped"):
                     fresh["slots"][key] = slot
         state["plan"] = fresh
 
@@ -553,6 +561,40 @@ def _t_config_and_lock():
     again.close()
 
 
+def _t_sheet():
+    global bridge_env
+    real_env, real_post = bridge_env, httpx.post
+
+    class Reply:
+        def __init__(self, d):
+            self.d = d
+
+        def json(self):
+            return self.d
+
+    payload = {"ok": True, "settings": {"topN": 10},
+               "regions": [{"Region": "Delhi NCR", "City": "New Delhi", "PIN code": 110017, "Area": "Saket",
+                            "Search checks? (Y/N)": "y"},
+                           {"Region": "R", "City": "C", "PIN code": 1, "Area": "A", "Search checks? (Y/N)": "N"}],
+               "keywords": [{"Keyword": 555, "Category": "Cat", "Active? (Y/N)": "Y", "Search type": "Generic",
+                             "Prospect (blank = all in category)": None},
+                            {"Keyword": "", "Category": "Cat", "Active? (Y/N)": "Y", "Search type": "Generic",
+                             "Prospect (blank = all in category)": ""},
+                            {"Keyword": "x", "Category": "Cat", "Active? (Y/N)": "Y", "Search type": "Branded",
+                             "Prospect (blank = all in category)": ""}]}
+    try:
+        bridge_env = lambda: {"BRIDGE_URL": "https://example.invalid", "BRIDGE_SECRET": "s"}  # noqa: E731
+        httpx.post = lambda *a, **k: Reply(payload)
+        sheet = load_sheet()
+        assert sheet["pins"] == [{"pin": "110017", "region": "Delhi NCR", "city": "New Delhi", "area": "Saket"}]
+        assert sheet["keywords"] == [{"keyword": "555", "category": "Cat"}] and sheet["top_n"] == 10
+        write_json(DIR / "sheet.json", {"pins": [], "keywords": [], "top_n": 10, "loaded": "saved"})
+        httpx.post = lambda *a, **k: Reply(None)       # .get on None: AttributeError
+        assert get_sheet(fresh=True)["loaded"] == "saved"  # any failure falls back to the saved copy
+    finally:
+        bridge_env, httpx.post = real_env, real_post
+
+
 def _t_geocode():
     pins = [{"pin": p, "city": "C", "region": "R", "area": "A"} for p in ("100001", "100002", "100003")]
     sleeps, asked = [], []
@@ -653,6 +695,16 @@ def _t_breaker():
     resume()
     st = load_state()
     assert not st["tripped"] and not st["pause_until"] and st["consecutive_failures"] == 0
+    # A reply that is not JSON is a failed search, not a block: no pause, but the run counts as failed.
+    rec = run(_SHEET, load_config(), "b6", search_fn=lambda kw, loc: (503, None), sleep=nosleep)
+    st = load_state()
+    assert rec["status"] == "partial" and rec["errors"] == 3 and rec["blinkit_requests"] == 3
+    assert st["consecutive_failures"] == 1 and not st.get("pause_until")
+    # A run that sent no Blinkit request (capped at 0) leaves the count alone.
+    today = now().date().isoformat()
+    rec = run(_SHEET, {**load_config(), "daily_request_cap": st["requests"][today]}, "b7", search_fn=ok, sleep=nosleep)
+    assert rec["status"] == "capped" and rec["blinkit_requests"] == 0 and load_state()["consecutive_failures"] == 1
+    resume()
     # Nominatim throttling leaves PINs out but never counts as a Blinkit block
     write_json(GEOCODE_CACHE, {})
 
@@ -740,6 +792,12 @@ def _t_tick():
     assert slots["11:00"]["status"] == "ran" and slots["11:20"]["status"] == "planned"
     assert tick(clock=lambda: at("11:15"), runner=runner, rng=fixed) == "nothing due"   # 11:00 does not run again
     assert tick(clock=lambda: at("11:21"), runner=runner, rng=fixed) == "ran slot 11:20"
+
+    # A time the plan skipped stays skipped when settings are saved again.
+    update_state(plan={"date": "2026-01-05", "slots": {"12:00": {"status": "skipped"}}})
+    cfg3 = {**DEFAULT_CONFIG, "enabled": True, "run_times": ["12:00"], "max_delay_min": 0}
+    replan_today(cfg3, clock=lambda: at("11:30"), rng=fixed)
+    assert load_state()["plan"]["slots"]["12:00"] == {"status": "skipped"}
 
 
 def selftest():

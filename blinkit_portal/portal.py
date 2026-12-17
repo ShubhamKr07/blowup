@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
@@ -195,7 +196,7 @@ function drawSched(msg, ok) {
     const b = btn('Resume'); b.onclick = async () => { try { S = await api('/schedule/resume', {}); drawSched('Resumed.', true); } catch (e) { say(e.message); } };
     p.append(b); parts.push(p);
   }
-  const next = S.plan ? Object.values(S.plan.slots).filter(s => s.status === 'planned').map(s => s.start).sort()[0] : null;
+  const next = c.enabled && S.plan ? Object.values(S.plan.slots).filter(s => s.status === 'planned').map(s => s.start).sort()[0] : null;
   parts.push(el('p', [c.enabled ? 'Schedule is on.' : 'Schedule is off.',
     S.running ? `Running since ${S.running.since} (PID ${S.running.pid}).` : '',
     S.pause_until ? `Paused until ${S.pause_until}.` : '',
@@ -320,11 +321,18 @@ def schedule_payload(sheet_error=""):
     except RuntimeError as exc:
         sheet_error = sheet_error or str(exc)
     state = sweep.load_state()
+    t = sweep.now()
+    pause = state.get("pause_until")
+    if pause and datetime.fromisoformat(pause) <= t:
+        pause = None
+    plan = state.get("plan")
+    if plan and plan.get("date") != t.date().isoformat():
+        plan = None
     return {
         "config": sweep.load_config(), "sheet": sheet, "sheet_error": sheet_error,
-        "running": sweep.lock_holder(), "tripped": state.get("tripped"), "pause_until": state.get("pause_until"),
-        "requests_today": state.get("requests", {}).get(sweep.now().date().isoformat(), 0),
-        "plan": state.get("plan"), "runs": recent_runs(),
+        "running": sweep.lock_holder(), "tripped": state.get("tripped"), "pause_until": pause,
+        "requests_today": state.get("requests", {}).get(t.date().isoformat(), 0),
+        "plan": plan, "runs": recent_runs(),
     }
 
 
@@ -398,6 +406,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authorized():
             return self.deny()
+        # Other sites can send text/plain or form POSTs without a CORS preflight; JSON forces one, never answered.
+        if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+            return self.send(415, json.dumps({"error": "Send JSON (Content-Type: application/json)."}))
         routes = {"/run": self.post_run, "/schedule": self.post_schedule, "/schedule/run": self.post_schedule_run,
                   "/schedule/resume": self.post_resume, "/schedule/reload": self.post_reload}
         if self.path not in routes:
@@ -472,7 +483,7 @@ class Handler(BaseHTTPRequestHandler):
         error = ""
         try:
             sweep.write_json(sweep.DIR / "sheet.json", sweep.load_sheet())
-        except (OSError, KeyError, ValueError, RuntimeError, httpx.HTTPError) as exc:
+        except Exception as exc:
             error = f"Reload from sheet failed: {exc!r}"
         self.send(200, json.dumps(schedule_payload(error)))
 
