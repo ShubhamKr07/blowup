@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.blowup.blinkit-sweep</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/shubhamkr/blowup/.venv/bin/python</string>
+    <string>/Users/shubhamkr/blowup/scrape/scheduled_sweep.py</string>
+    <string>--tick</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/shubhamkr/blowup/scrape</string>
+  <key>StartInterval</key><integer>900</integer>
+  <key>StandardOutPath</key><string>/Users/shubhamkr/blowup/scrape/sweeps/sweep.log</string>
+  <key>StandardErrorPath</key><string>/Users/shubhamkr/blowup/scrape/sweeps/sweep.log</string>
+</dict>
+</plist>
