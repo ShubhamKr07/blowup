@@ -199,9 +199,9 @@ def supabase_env():
     try:
         if SUPABASE_ENV.stat().st_mode & 0o077:
             raise SupabaseUnavailable(
-                "scrape/supabase.env can be read by other accounts: run chmod 600 scrape/supabase.env")
+                "scrape/supabase.env is open to other accounts: run chmod 600 scrape/supabase.env")
         lines = SUPABASE_ENV.read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except (OSError, UnicodeError):  # a UnicodeError's text can hold the file's bytes: say nothing of it
         raise SupabaseUnavailable(KEY_MSG) from None
     env = {}
     for line in lines:
@@ -221,7 +221,7 @@ def supabase(method, path, body=None, headers=None):
     try:
         r = supabase_http(method, f"{env['SUPABASE_URL'].rstrip('/')}/rest/v1/{path}", json=body, timeout=60,
                           headers={"apikey": key, "Authorization": f"Bearer {key}", **(headers or {})})
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as exc:  # type name only: their text can hold the key
         raise SupabaseUnavailable(f"Supabase unreachable ({type(exc).__name__})") from None
     if r.status_code in (401, 403):
         raise SupabaseUnavailable(KEY_MSG)
@@ -670,6 +670,38 @@ def _t_lists():
     assert get_lists(fresh=True) == lists and len(fake.calls) == n
     save_config({**load_config(), "top_n": 5})   # Top N follows the schedule settings, fresh or saved copy
     assert get_lists(fresh=False)["top_n"] == 5 and get_lists(fresh=False)["pins"] == lists["pins"]
+    # A bad key file or key never leaks: not in the error, its repr, or the log. 401/403 give the plain key message.
+    import contextlib, io
+
+    def real_encoding(method, url, json=None, headers=None, timeout=None):
+        httpx.Request(method, url, headers=headers)  # encodes headers like httpx.request, before any network
+        raise AssertionError("expected an encoding error")
+
+    for content in ("SUPABASE_URL=https://fake.supabase.co\nSUPABASE_SECRET_KEY=sb_secret_fake\u2019x\n".encode(),
+                    b"SUPABASE_URL=https://fake.supabase.co\nSUPABASE_SECRET_KEY=sb_secret_fake\xff\xfe\n"):
+        supabase_http = real_encoding
+        SUPABASE_ENV.write_bytes(content)
+        SUPABASE_ENV.chmod(0o600)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            try:
+                supabase("GET", "pins")
+            except SupabaseUnavailable as err:
+                seen = f"{err} {err!r}"
+            else:
+                raise AssertionError("expected SupabaseUnavailable")
+            assert get_lists(fresh=True)["pins"] == lists["pins"]    # and the saved copy is used
+        assert "sb_secret" not in seen + out.getvalue(), seen + out.getvalue()
+    supabase_http = fake
+    _supabase_env()
+    for code in (401, 403):
+        fake.status = code
+        try:
+            supabase("GET", "pins")
+        except SupabaseUnavailable as err:
+            assert str(err) == KEY_MSG
+        else:
+            raise AssertionError("expected SupabaseUnavailable")
 
 
 def _t_geocode():
