@@ -420,6 +420,23 @@ def due_slot(plan, t):
     return due
 
 
+def replan_today(cfg, clock=now, rng=random):
+    """Re-plan today after a settings change. Times that already ran, are running, failed or were missed
+    keep their status; only new or still-planned times get fresh random delays."""
+    t = clock()
+
+    def apply(state):
+        old = state.get("plan") or {}
+        fresh = plan_day(cfg, t.date(), rng=rng)
+        if old.get("date") == fresh["date"]:
+            for key, slot in old.get("slots", {}).items():
+                if key in fresh["slots"] and slot.get("status") in ("ran", "running", "failed", "missed"):
+                    fresh["slots"][key] = slot
+        state["plan"] = fresh
+
+    change_state(apply)
+
+
 def new_run_id(t):
     return t.strftime("%Y-%m-%d_%H%M%S")
 
@@ -450,29 +467,34 @@ def set_slot(date, key, status):
 
 def tick(clock=now, runner=None, rng=random):
     """launchd entry: run a due slot if the schedule is on, not paused or tripped, and no run is going."""
-    cfg, state, t = load_config(), load_state(), clock()
-    if not cfg["enabled"] or state.get("tripped"):
-        return "off"
-    if state.get("pause_until") and t < datetime.fromisoformat(state["pause_until"]):
-        return "paused"
-    plan = state.get("plan")
-    if not plan or plan.get("date") != t.date().isoformat():
-        plan = plan_day(cfg, t.date(), rng=rng)
-    key = due_slot(plan, t)
-    update_state(plan=plan)
-    if key is None:
-        return "nothing due"
+    cfg, t = load_config(), clock()
+
+    def decide(state):  # one locked step: a concurrent portal write can't be overwritten by a stale plan
+        if not cfg["enabled"] or state.get("tripped"):
+            return "off", None
+        if state.get("pause_until") and t < datetime.fromisoformat(state["pause_until"]):
+            return "paused", None
+        plan = state.get("plan")
+        if not plan or plan.get("date") != t.date().isoformat():
+            plan = state["plan"] = plan_day(cfg, t.date(), rng=rng)
+        key = due_slot(plan, t)
+        return ("nothing due" if key is None else ""), key
+
+    verdict, key = change_state(decide)
+    if verdict:
+        return verdict
+    date = t.date().isoformat()
     run_id = new_run_id(t)
     lock = take_lock(run_id)
     if lock is None:
         return "run already in progress"
-    set_slot(plan["date"], key, "running")
+    set_slot(date, key, "running")
     try:
         (runner or start_run)(run_id, lock)
     except Exception:
-        set_slot(plan["date"], key, "failed")
+        set_slot(date, key, "failed")
         raise
-    set_slot(plan["date"], key, "ran")
+    set_slot(date, key, "ran")
     return f"ran slot {key}"
 
 
@@ -705,6 +727,18 @@ def _t_tick():
     assert last["run_id"] == "2026-01-05_100100" and last["status"] == "error" and "sheet" in last["error"]
     assert lock_holder() is None                                          # the lock was released
     assert tick(clock=lambda: at("10:16"), rng=fixed) == "nothing due"
+
+    # A settings change re-plans today but keeps times that already ran; a newly added time gets planned.
+    save_config({**DEFAULT_CONFIG, "enabled": True, "run_times": ["11:00"], "max_delay_min": 0})
+    update_state(plan=None)
+    assert tick(clock=lambda: at("11:05"), runner=runner, rng=fixed) == "ran slot 11:00"
+    cfg2 = {**DEFAULT_CONFIG, "enabled": True, "run_times": ["11:00", "11:20"], "max_delay_min": 0}
+    save_config(cfg2)
+    replan_today(cfg2, clock=lambda: at("11:10"), rng=fixed)
+    slots = load_state()["plan"]["slots"]
+    assert slots["11:00"]["status"] == "ran" and slots["11:20"]["status"] == "planned"
+    assert tick(clock=lambda: at("11:15"), runner=runner, rng=fixed) == "nothing due"   # 11:00 does not run again
+    assert tick(clock=lambda: at("11:21"), runner=runner, rng=fixed) == "ran slot 11:20"
 
 
 def selftest():
