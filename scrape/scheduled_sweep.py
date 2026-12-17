@@ -1,11 +1,14 @@
 """Scheduled Blinkit sweep, set up from the local portal.
 
 Spec: docs/superpowers/specs/2026-12-17-scheduled-sweep-design.md
+      docs/superpowers/specs/2026-12-18-supabase-data-design.md (lists from and runs pushed to Supabase)
 Run with the project venv (system Python gets 403s from Blinkit):
     .venv/bin/python scrape/scheduled_sweep.py --tick      # launchd, every 15 min
     .venv/bin/python scrape/scheduled_sweep.py --now       # Run now
     .venv/bin/python scrape/scheduled_sweep.py --resume    # clear a tripped breaker and the pause
     .venv/bin/python scrape/scheduled_sweep.py --selftest  # offline checks
+    .venv/bin/python scrape/scheduled_sweep.py --push      # push every unpushed run to Supabase
+    .venv/bin/python scrape/scheduled_sweep.py --push --run 2026-12-17_211618   # send one run again
 """
 import argparse
 import fcntl
@@ -46,6 +49,8 @@ SKIP_CHANCE = 1 / 7      # share of planned slots skipped
 LATE_LIMIT = timedelta(hours=2)
 PAUSE = timedelta(hours=24)
 TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+RUN_ID_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{6}$")
+RETRY_PER_TICK = 5       # unpushed runs a tick sends, oldest first
 
 
 def now():
@@ -333,6 +338,90 @@ def append_record(record):
         fh.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
+def run_records():
+    """runs.jsonl as {run_id: record}, oldest first. A repeated ID keeps its last record; a half-written line is skipped."""
+    try:
+        lines = (DIR / "runs.jsonl").read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return {}
+    records = {}
+    for line in lines:
+        try:
+            rec = json.loads(line)
+            records[rec["run_id"]] = rec
+        except (ValueError, KeyError, TypeError):
+            continue
+    return records
+
+
+def find_run(run_id):
+    """The runs.jsonl record for a well-formed run ID, or None."""
+    if not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id):
+        return None
+    return run_records().get(run_id)
+
+
+def unpushed():
+    """IDs in runs.jsonl that are not in state's pushed list, oldest first. runs.jsonl is the source of truth,
+    so a crash between saving a run and pushing it leaves the run findable."""
+    pushed = set(load_state().get("pushed", []))
+    return [run_id for run_id in run_records() if run_id not in pushed]
+
+
+def run_row(rec, files_missing):
+    """A runs.jsonl record as a row of the runs table (push_run sets pushed_at)."""
+    return {"run_id": rec["run_id"], "started_at": rec["start"], "ended_at": rec["end"],
+            "keywords": rec["keywords"], "pins": rec["pins"], "rows": rec["rows"], "status": rec["status"],
+            "blinkit_requests": rec["blinkit_requests"], "nominatim_requests": rec["nominatim_requests"],
+            "errors": rec["errors"], "left_out": rec["left_out"], "error": rec["error"],
+            "duplicates_dropped": rec.get("duplicates_dropped", 0),  # older runs.jsonl lines have none
+            "files_missing": files_missing}
+
+
+def push(run_id, manual=False):
+    """Send one run's record and all its rows in one push_run call, then mark it pushed. Returns a one-line result.
+    A rows file that is gone or unreadable: pushed once with no rows as files_missing; when manual (--push --run,
+    the portal's Retry push), nothing changes instead. Raises ValueError for an unknown run, and on a failed push."""
+    rec = find_run(run_id)
+    if rec is None:
+        raise ValueError("Unknown run ID.")
+    rows = [] if rec["status"] == "error" else read_json(DIR / "runs" / f"{run_id}.json", None)  # error: no file
+    missing = not isinstance(rows, list)
+    if missing and manual:
+        return "Rows file still missing; nothing changed"
+    db_rows, bad = [], set()
+    for r in [] if missing else rows:
+        row, cells = db_row(r)
+        db_rows.append({**row, "run_id": run_id})
+        bad.update(cells)
+    if bad:
+        log(f"Run {run_id}: cells that are not a valid number or time sent as null in {', '.join(sorted(bad))}")
+    n = supabase("POST", "rpc/push_run", {"run": run_row(rec, missing), "rows": db_rows})
+
+    def mark(state):  # only after push_run succeeded
+        state["pushed"] = sorted(set(state.get("pushed", [])) | {run_id})
+        flagged = set(state.get("files_missing", [])) - {run_id}
+        if missing:
+            flagged.add(run_id)
+        state["files_missing"] = sorted(flagged)
+
+    change_state(mark)
+    return "rows file missing; pushed as files_missing" if missing else f"Pushed: {n} rows"
+
+
+def push_runs(run_ids, out=log):
+    """Push each run in order, one line each. Never raises: a run that fails stays unpushed for the next tick.
+    When Supabase can't be used at all, stop: the rest would fail the same way."""
+    for i, run_id in enumerate(run_ids):
+        try:
+            out(f"Run {run_id}: {push(run_id)}")
+        except SupabaseUnavailable as exc:
+            out(f"Run {run_id}: push failed ({exc}); {len(run_ids) - i} run(s) wait for the next try")
+            return
+        except Exception as exc:
+            out(f"Run {run_id}: push failed ({exc}); will retry")
+
+
 def run(sheet, cfg, run_id, *, search_fn=blinkit_search, lookup=None, sleep=time.sleep, clock=now):
     """One sweep run. Saves its rows, a runs.jsonl record and state; returns the record."""
     start = clock()
@@ -403,6 +492,18 @@ def run(sheet, cfg, run_id, *, search_fn=blinkit_search, lookup=None, sleep=time
     if change_state(settle):
         save_config({**load_config(), "enabled": False})
 
+    # One row per PIN, keyword and slot: keep the first, drop the rest before any file is written,
+    # so the CSV, the JSON and Supabase (primary key run_id, pin_code, keyword, slot) agree.
+    seen, kept = set(), []
+    for r in rows:
+        key = (r["PIN code"], r["Keyword"], str(r["Slot"]))
+        if key not in seen:
+            seen.add(key)
+            kept.append(r)
+    dropped, rows = len(rows) - len(kept), kept
+    if dropped:
+        log(f"Run {run_id}: dropped {dropped} duplicate rows")
+
     runs_dir = DIR / "runs"
     runs_dir.mkdir(parents=True, exist_ok=True)
     write_csv(rows, runs_dir / f"{run_id}.csv")
@@ -411,7 +512,7 @@ def run(sheet, cfg, run_id, *, search_fn=blinkit_search, lookup=None, sleep=time
         "run_id": run_id, "start": start.isoformat(timespec="seconds"), "end": clock().isoformat(timespec="seconds"),
         "keywords": [k["keyword"] for k in chosen], "pins": len({r["PIN code"] for r in rows}), "rows": len(rows),
         "status": status, "blinkit_requests": requests, "nominatim_requests": geo_requests,
-        "left_out": left_out, "errors": errors, "error": error,
+        "left_out": left_out, "errors": errors, "error": error, "duplicates_dropped": dropped,
     }
     append_record(record)
     log(f"Run {run_id}: {status}, {len(rows)} rows, {requests} Blinkit + {geo_requests} Nominatim requests"
@@ -488,6 +589,7 @@ def start_run(run_id, lock):
         raise
     finally:
         lock.close()
+        push_runs([run_id])  # right after the run's files and runs.jsonl line; a failed push waits for a tick
 
 
 def set_slot(date, key, status):
@@ -500,7 +602,15 @@ def set_slot(date, key, status):
 
 
 def tick(clock=now, runner=None, rng=random):
-    """launchd entry: run a due slot if the schedule is on, not paused or tripped, and no run is going."""
+    """launchd entry: run a due slot (run_due_slot), then push up to RETRY_PER_TICK unpushed runs, oldest first."""
+    try:
+        return run_due_slot(clock, runner, rng)
+    finally:
+        push_runs(unpushed()[:RETRY_PER_TICK])
+
+
+def run_due_slot(clock=now, runner=None, rng=random):
+    """Run a due slot if the schedule is on, not paused or tripped, and no run is going."""
     cfg, t = load_config(), clock()
 
     def decide(state):  # one locked step: a concurrent portal write can't be overwritten by a stale plan
@@ -909,6 +1019,152 @@ def _t_tick():
     assert load_state()["plan"]["slots"]["12:00"] == {"status": "skipped"}
 
 
+def _error_record(run_id):
+    return {"run_id": run_id, "start": "2026-01-05T11:00:00+05:30", "end": "2026-01-05T11:00:01+05:30",
+            "keywords": [], "pins": 0, "rows": 0, "status": "error", "blinkit_requests": 0,
+            "nominatim_requests": 0, "left_out": [], "errors": 0, "error": "RuntimeError('x')"}
+
+
+def _t_duplicates():
+    import contextlib
+    import io
+    _warm_cache()
+    page = _fake_page()
+    page["response"]["snippets"].append({"widget_meta": {  # a second product at slot 2 in the same search
+        "product_id": 99, "product_position": 2, "name": "Dup", "price": 1, "mrp": 1, "state": "available",
+        "product_state": "", "brand": "D"}})
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rec = run(_SHEET, DEFAULT_CONFIG, "2026-01-05_090000", search_fn=lambda kw, loc: (200, page),
+                  sleep=lambda s: None)
+        clean = run(_SHEET, DEFAULT_CONFIG, "2026-01-05_100000", search_fn=lambda kw, loc: (200, _fake_page()),
+                    sleep=lambda s: None)
+    saved = read_json(DIR / "runs" / "2026-01-05_090000.json", [])
+    csv_lines = (DIR / "runs" / "2026-01-05_090000.csv").read_text(encoding="utf-8-sig").splitlines()
+    assert rec["duplicates_dropped"] == 3 and rec["rows"] == 30 and rec["status"] == "done"
+    assert len(saved) == 30 and len(csv_lines) == 31                       # CSV, JSON and record agree
+    assert "Dup" not in {r["Product"] for r in saved}                       # the first row for a slot is kept
+    assert len({(r["PIN code"], r["Keyword"], r["Slot"]) for r in saved}) == 30
+    assert clean["duplicates_dropped"] == 0
+    logged = out.getvalue()
+    assert logged.count("Run 2026-01-05_090000: dropped 3 duplicate rows") == 1 and "2026-01-05_100000: dropped" not in logged
+    assert find_run("2026-01-05_090000")["duplicates_dropped"] == 3
+    old = {k: v for k, v in clean.items() if k != "duplicates_dropped"}      # a runs.jsonl line from before
+    assert run_row(old, False)["duplicates_dropped"] == 0 and run_row(rec, False)["duplicates_dropped"] == 3
+
+
+def _t_push():
+    import contextlib
+    import io
+    global supabase_http
+    _warm_cache()
+    _supabase_env()
+    fake = supabase_http = _FakeSupabase()
+    nosleep = lambda s: None  # noqa: E731
+    ok = lambda kw, loc: (200, _fake_page())  # noqa: E731
+    at = lambda hm: datetime.fromisoformat(f"2026-01-05T{hm}:00+05:30")  # noqa: E731
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        # A run saved to runs.jsonl but never pushed (as after a crash) is found and sent by the next tick.
+        run(_SHEET, DEFAULT_CONFIG, "2026-01-05_090000", search_fn=ok, sleep=nosleep)
+        assert unpushed() == ["2026-01-05_090000"]
+        assert tick(clock=lambda: at("09:30")) == "off"
+        assert len(fake.pushes()) == 1 and unpushed() == [] and load_state()["pushed"] == ["2026-01-05_090000"]
+        first = fake.pushes()[0]
+        assert first["run"]["run_id"] == "2026-01-05_090000" and first["run"]["status"] == "done"
+        assert first["run"]["files_missing"] is False and first["run"]["started_at"].endswith("+05:30")
+        assert first["run"]["duplicates_dropped"] == 0
+        assert len(first["rows"]) == 30 and {r["run_id"] for r in first["rows"]} == {"2026-01-05_090000"}
+        assert all(r["observed_at"].endswith("+05:30") and isinstance(r["slot"], int) for r in first["rows"])
+        assert sum(r["sponsored"] is True for r in first["rows"]) == 3   # one ad per search, booleans not "Y"
+        call = fake.calls[-1]
+        assert call["method"] == "POST" and call["path"] == "rpc/push_run"
+        assert call["headers"] == {"apikey": "sb_secret_fake", "Authorization": "Bearer sb_secret_fake"}
+        # Pushing the same run again sends the same payload.
+        assert push("2026-01-05_090000") == "Pushed: 30 rows" and fake.pushes()[1] == first
+        # A failed push leaves the run unpushed and never touches its status, the breaker or the ceiling.
+        run(_SHEET, DEFAULT_CONFIG, "2026-01-05_100000", search_fn=ok, sleep=nosleep)
+        before = {k: load_state().get(k) for k in ("consecutive_failures", "requests", "tripped", "pause_until")}
+        fake.status = 503
+        push_runs(["2026-01-05_100000"])
+        assert unpushed() == ["2026-01-05_100000"] and find_run("2026-01-05_100000")["status"] == "done"
+        assert {k: load_state().get(k) for k in before} == before
+        fake.status = 401
+        try:
+            push("2026-01-05_100000")
+        except SupabaseUnavailable as exc:
+            assert str(exc) == KEY_MSG
+        else:
+            raise AssertionError("expected SupabaseUnavailable")
+        fake.status = 200
+        tick(clock=lambda: at("10:30"))                       # the next tick retries it
+        assert unpushed() == [] and fake.pushes()[-1]["run"]["run_id"] == "2026-01-05_100000"
+        # A run that failed to start has no rows file by design: pushed with no rows, never flagged.
+        append_record(_error_record("2026-01-05_110000"))
+        tick(clock=lambda: at("11:30"))
+        last = fake.pushes()[-1]
+        assert last["run"]["run_id"] == "2026-01-05_110000" and last["rows"] == []
+        assert last["run"]["files_missing"] is False and load_state()["files_missing"] == []
+        # Rows file gone: pushed once with files_missing and no rows, logged once, never sent again by ticks.
+        run(_SHEET, DEFAULT_CONFIG, "2026-01-05_120000", search_fn=ok, sleep=nosleep)
+        rows_file = DIR / "runs" / "2026-01-05_120000.json"
+        saved = read_json(rows_file, None)
+        rows_file.unlink()
+        tick(clock=lambda: at("12:30"))
+        tick(clock=lambda: at("12:45"))
+        sent = [p for p in fake.pushes() if p["run"]["run_id"] == "2026-01-05_120000"]
+        assert len(sent) == 1 and sent[0]["rows"] == [] and sent[0]["run"]["files_missing"] is True
+        assert load_state()["files_missing"] == ["2026-01-05_120000"] and unpushed() == []
+        # --push --run while the file is still missing changes nothing and sends nothing.
+        n = len(fake.calls)
+        assert push("2026-01-05_120000", manual=True) == "Rows file still missing; nothing changed"
+        assert len(fake.calls) == n and load_state()["files_missing"] == ["2026-01-05_120000"]
+        # Once the file is back, --push --run sends the run in full and clears the mark.
+        write_json(rows_file, saved)
+        assert push("2026-01-05_120000", manual=True) == "Pushed: 30 rows"
+        assert fake.pushes()[-1]["run"]["files_missing"] is False and len(fake.pushes()[-1]["rows"]) == 30
+        assert load_state()["files_missing"] == []
+        # Unknown or malformed run IDs are refused before anything is sent.
+        n = len(fake.calls)
+        for bad in ("2099-01-01_000000", "../runs", "", None, 5):
+            try:
+                push(bad, manual=True)
+            except ValueError:
+                continue
+            raise AssertionError(f"accepted {bad!r}")
+        assert len(fake.calls) == n and find_run("../runs") is None
+        # Right after a run (here one that fails to start: a bad lists reply and no saved copy),
+        # start_run pushes it without waiting for a tick.
+        fake.tables["pins"] = [{"oops": 1}]
+        try:
+            start_run("2026-01-05_140000", take_lock("2026-01-05_140000"))
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("expected RuntimeError from start_run")
+        assert fake.pushes()[-1]["run"]["run_id"] == "2026-01-05_140000" and unpushed() == []
+        # The retry sends at most 5 per tick, oldest first.
+        ids = [f"2026-01-06_0{i}0000" for i in range(7)]
+        for run_id in ids:
+            append_record(_error_record(run_id))
+        n = len(fake.pushes())
+        tick(clock=lambda: at("13:00"))
+        assert [p["run"]["run_id"] for p in fake.pushes()[n:]] == ids[:5] and unpushed() == ids[5:]
+        # A supabase.env readable by others is refused before any request.
+        _supabase_env(mode=0o644)
+        n = len(fake.calls)
+        try:
+            push(ids[5])
+        except SupabaseUnavailable as exc:
+            assert "chmod 600" in str(exc)
+        else:
+            raise AssertionError("expected SupabaseUnavailable")
+        assert len(fake.calls) == n and unpushed() == ids[5:]
+    logged = out.getvalue()
+    assert logged.count("rows file missing; pushed as files_missing") == 1
+    assert "sb_secret_fake" not in logged                     # the key never reaches the log
+
+
 def selftest():
     import tempfile
     global DIR, GEOCODE_CACHE, SUPABASE_ENV, supabase_http
@@ -925,14 +1181,25 @@ def selftest():
 def main():
     ap = argparse.ArgumentParser(description="Scheduled Blinkit sweep (see the module docstring).")
     group = ap.add_mutually_exclusive_group(required=True)
-    for flag in ("--tick", "--now", "--resume", "--selftest"):
+    for flag in ("--tick", "--now", "--resume", "--selftest", "--push"):
         group.add_argument(flag, action="store_true")
+    ap.add_argument("--run", metavar="RUN_ID", help="with --push: send this one run again")
     args = ap.parse_args()
+    if args.run is not None and not args.push:
+        ap.error("--run works only with --push")
     if args.selftest:
         return selftest()
     if args.resume:
         resume()
         return log("Resumed: breaker and pause cleared.")
+    if args.push:
+        if args.run is not None:
+            try:
+                return print(push(args.run, manual=True))
+            except Exception as exc:  # the message names scrape/supabase.env at most, never the key
+                raise SystemExit(f"Push failed: {exc}")
+        ids = unpushed()
+        return push_runs(ids, out=print) if ids else print("Nothing to push.")
     try:
         log(tick() if args.tick else run_now())
     except Exception as exc:  # launchd has no one watching: leave a readable line before the traceback
