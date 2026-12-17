@@ -36,6 +36,7 @@ from raw_response_model import COLUMNS  # noqa: E402
 
 SWEEP_SCRIPT = SCRIPT.parent / "scheduled_sweep.py"
 SWEEP_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}_\d{6}|all)\.(csv|json)$")
+PUSH_LOCK = threading.Lock()  # one portal push at a time
 
 PAGE = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Blinkit search runner</title>
@@ -52,7 +53,7 @@ PAGE = """<!DOCTYPE html>
  button{font:inherit;font-weight:600;padding:.55rem 1.4rem;border:0;border-radius:6px;background:#0c831f;color:#fff;cursor:pointer}
  button:disabled{background:#999;cursor:wait}
  #result{margin-top:1.2rem}
- .ok{color:#0c831f}.bad{color:#c62828}
+ .ok{color:#0c831f}.bad{color:#c62828}.grey{color:#888}
  pre{background:#111;color:#e6e6e6;padding:.8rem;border-radius:8px;max-height:420px;overflow:auto;white-space:pre-wrap;word-break:break-all;font-size:.8rem}
  code{font-size:.8rem;background:#eee;padding:.1rem .3rem;border-radius:4px;word-break:break-all}
  ul{padding-left:1.2rem}
@@ -252,9 +253,22 @@ function drawSched(msg, ok) {
     S.runs.forEach(r => {
       const tr = el('tr');
       [r.run_id, r.status, r.keywords.join(', '), r.pins, r.rows, `${r.blinkit_requests} Blinkit + ${r.nominatim_requests} geo`,
-       [r.error, ...r.left_out].filter(Boolean).join('; ')].forEach(v => tr.append(el('td', v)));
-      const b = btn('Download', 'mini'); b.onclick = () => dl(r.run_id);
-      const td = el('td'); td.append(b); tr.append(td); tbody.append(tr);
+       [r.error, ...r.left_out, r.duplicates_dropped ? `${r.duplicates_dropped} duplicates dropped` : '']
+         .filter(Boolean).join('; ')].forEach(v => tr.append(el('td', v)));
+      const td = el('td');
+      if (r.files_missing) {
+        const retry = btn('Retry push', 'mini');
+        retry.onclick = async () => {
+          retry.disabled = true;
+          try { S = await api('/schedule/push', {run_id: r.run_id}); drawSched(S.message, S.message.startsWith('Pushed')); }
+          catch (e) { say(e.message); retry.disabled = false; }
+        };
+        td.append(el('span', 'files missing', 'bad'), ' ', retry);
+      } else {
+        const b = btn('Download', 'mini'); b.onclick = () => dl(r.run_id); td.append(b);
+        if (!r.pushed) td.append(' ', el('span', 'not pushed', 'grey'));
+      }
+      tr.append(td); tbody.append(tr);
     });
     const thead = el('thead'); thead.append(hr); t.append(thead, tbody);
     const wrap = el('div', undefined, 'twrap'); wrap.append(t); parts.push(wrap);
@@ -303,17 +317,7 @@ def build_argv(data):
 
 def recent_runs(limit=100):
     """Newest first. A line that does not parse (half-written by a crash) is skipped, so the page always loads."""
-    try:
-        lines = (sweep.DIR / "runs.jsonl").read_text(encoding="utf-8").splitlines()[-limit:]
-    except FileNotFoundError:
-        return []
-    runs = []
-    for line in reversed(lines):
-        try:
-            runs.append(json.loads(line))
-        except ValueError:
-            continue
-    return runs
+    return list(sweep.run_records().values())[::-1][:limit]
 
 
 def schedule_payload(lists_error=""):
@@ -323,6 +327,7 @@ def schedule_payload(lists_error=""):
     except RuntimeError as exc:
         lists_error = lists_error or str(exc)
     state = sweep.load_state()
+    pushed, missing = set(state.get("pushed", [])), set(state.get("files_missing", []))
     t = sweep.now()
     pause = state.get("pause_until")
     if pause and datetime.fromisoformat(pause) <= t:
@@ -334,7 +339,9 @@ def schedule_payload(lists_error=""):
         "config": sweep.load_config(), "lists": lists, "lists_error": lists_error,
         "running": sweep.lock_holder(), "tripped": state.get("tripped"), "pause_until": pause,
         "requests_today": state.get("requests", {}).get(t.date().isoformat(), 0),
-        "plan": plan, "runs": recent_runs(),
+        "plan": plan,
+        "runs": [{**r, "pushed": r["run_id"] in pushed, "files_missing": r["run_id"] in missing}
+                 for r in recent_runs()],
     }
 
 
@@ -412,7 +419,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
             return self.send(415, json.dumps({"error": "Send JSON (Content-Type: application/json)."}))
         routes = {"/run": self.post_run, "/schedule": self.post_schedule, "/schedule/run": self.post_schedule_run,
-                  "/schedule/resume": self.post_resume, "/schedule/reload": self.post_reload}
+                  "/schedule/resume": self.post_resume, "/schedule/reload": self.post_reload,
+                  "/schedule/push": self.post_push}
         if self.path not in routes:
             return self.send(404, json.dumps({"error": "Not found"}))
         try:
@@ -488,6 +496,21 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:  # the message names scrape/supabase.env at most, never the key
             error = f"Reload lists failed: {exc}"
         self.send(200, json.dumps(schedule_payload(error)))
+
+    def post_push(self, data):
+        """Retry push: the same push as `scheduled_sweep.py --push --run`, one at a time."""
+        run_id = data.get("run_id") if isinstance(data, dict) else None
+        if sweep.find_run(run_id) is None:  # run ID pattern and runs.jsonl
+            return self.send(400, json.dumps({"error": "Unknown run ID."}))
+        if not PUSH_LOCK.acquire(blocking=False):
+            return self.send(409, json.dumps({"error": "push already in progress"}))
+        try:
+            message = sweep.push(run_id, manual=True)
+        except Exception as exc:  # the message names scrape/supabase.env at most, never the key
+            return self.send(502, json.dumps({"error": f"Push failed: {exc}"}))
+        finally:
+            PUSH_LOCK.release()
+        self.send(200, json.dumps({**schedule_payload(), "message": message}))
 
 
 if __name__ == "__main__":
