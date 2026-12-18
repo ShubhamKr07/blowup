@@ -59,11 +59,12 @@ delete from public.team where email in ('admin@example.test', 'viewer@example.te
 delete from public.runs where run_id like 'test-access-%';
 delete from public.pins where pin in ('000000', '000001');
 delete from public.keywords where keyword in ('tz access kw', 'tz access kw2');
-delete from public.brand_aliases where alias_key in ('tz admin alias');
+delete from public.brand_aliases where alias_key in ('tz admin alias', 'tz viewer alias');
 
 insert into public.team (email, role) values ('admin@example.test', 'admin'), ('viewer@example.test', 'viewer');
 insert into public.pins (pin, search) values ('000000', false);
 insert into public.keywords (keyword, category, active) values ('tz access kw', 'Tz C1', false);
+insert into public.brand_aliases values ('tz viewer alias', 'Tz V');
 insert into public.runs (run_id, status, top_n) values ('test-access-run', 'done', 10);
 insert into public.results (run_id, observed_at, keyword, region, pin_code, category, slot, brand, size,
                             selling_price_rs, mrp_rs, sponsored, merchant_store_id, merchant_type)
@@ -95,6 +96,11 @@ begin
     assert has_table_privilege('authenticated', t, 'select'), t || ': authenticated cannot select';
     assert not exists (select 1 from pg_class c, aclexplode(c.relacl) a where c.oid = t::regclass and a.grantee = 0),
       t || ': granted to public';
+  end loop;
+
+  foreach t in array array['public.team', 'public.brand_aliases', 'public.runs', 'public.results', 'public.pins', 'public.keywords'] loop
+    assert not has_table_privilege('authenticated', t, 'truncate'), t || ': authenticated can truncate';
+    assert not has_table_privilege('anon', t, 'truncate'), t || ': anon can truncate';
   end loop;
 
   assert has_function_privilege('supabase_auth_admin', 'public.hook_before_user_created(jsonb)', 'execute'),
@@ -168,6 +174,14 @@ begin
   assert pg_temp.try_as('authenticated', 'viewer@example.test', 'insert into public.brand_aliases values (''tz admin alias'', ''X'')') = 'denied', 'viewer inserted an alias';
   assert pg_temp.try_as('authenticated', 'viewer@example.test', 'insert into public.team (email, role) values (''newmember@example.test'', ''viewer'')') = 'denied', 'viewer inserted a team row';
   assert pg_temp.try_as('authenticated', 'viewer@example.test', 'update public.team set role = ''admin'' where email = ''viewer@example.test''') = '0', 'viewer promoted himself';
+  assert pg_temp.try_as('authenticated', 'viewer@example.test', 'delete from public.team where email = ''admin@example.test''') = '0', 'viewer deleted a team row';
+  assert pg_temp.try_as('authenticated', 'viewer@example.test', 'update public.keywords set active = true where keyword = ''tz access kw''') = '0', 'viewer updated a keyword';
+  assert pg_temp.try_as('authenticated', 'viewer@example.test', 'delete from public.keywords where keyword = ''tz access kw''') = '0', 'viewer deleted a keyword';
+  assert pg_temp.try_as('authenticated', 'viewer@example.test', 'update public.brand_aliases set brand = ''X''') = '0', 'viewer updated an alias';
+  assert pg_temp.try_as('authenticated', 'viewer@example.test', 'delete from public.brand_aliases') = '0', 'viewer deleted an alias';
+  assert exists (select 1 from public.team where email = 'admin@example.test')
+    and (select not active from public.keywords where keyword = 'tz access kw')
+    and exists (select 1 from public.brand_aliases where alias_key = 'tz viewer alias' and brand = 'Tz V'), 'a viewer write changed a row';
   assert pg_temp.try_as('authenticated', 'stranger@example.test', 'insert into public.pins (pin, search) values (''000001'', false)') = 'denied', 'stranger inserted a pin';
   assert pg_temp.try_as('anon', null, 'insert into public.pins (pin, search) values (''000001'', false)') = 'denied', 'anon inserted a pin';
 
@@ -220,7 +234,7 @@ end $$;
 delete from public.runs where run_id like 'test-access-%';
 delete from public.pins where pin in ('000000', '000001');
 delete from public.keywords where keyword in ('tz access kw', 'tz access kw2');
-delete from public.brand_aliases where alias_key = 'tz admin alias';
+delete from public.brand_aliases where alias_key in ('tz admin alias', 'tz viewer alias');
 delete from public.team where email in ('admin@example.test', 'viewer@example.test', 'newmember@example.test');
 select 'access checks (part 1) passed' as result,
        (select count(*) from public.runs where run_id like 'test-access-%') as runs_left_behind,
@@ -258,6 +272,18 @@ begin
   insert into public.team (email, role) values ('seed-admin@example.test', 'admin');
   delete from public.team where email = 'admin2@example.test';
   assert (select count(*) = 1 from public.team where role = 'admin' and email = 'seed-admin@example.test'), 'the seed admin is not back';
+  -- An admin may remove or re-email their own row while another admin remains (RLS hides the team once they are gone).
+  assert pg_temp.try_as('authenticated', 'seed-admin@example.test', 'insert into public.team (email, role) values (''a1@example.test'', ''admin'')') = '1', 'could not add a1';
+  assert pg_temp.try_as('authenticated', 'a1@example.test', 'update public.team set email = ''a1b@example.test'' where email = ''a1@example.test''') = '1', 'admin could not change own email';
+  assert pg_temp.try_as('authenticated', 'a1b@example.test', 'delete from public.team where email = ''a1b@example.test''') = '1', 'admin could not delete own row';
+  -- Demoting the last admin, and a statement removing every admin, are refused.
+  assert pg_temp.try_as('postgres', null, 'insert into public.team (email, role) values (''a2@example.test'', ''admin'')') = '1', 'could not add a2';
+  assert pg_temp.try_as('authenticated', 'seed-admin@example.test', 'delete from public.team where role = ''admin''') = refuse, 'deleting every admin in one statement succeeded';
+  assert pg_temp.try_as('authenticated', 'seed-admin@example.test', 'delete from public.team where email = ''seed-admin@example.test''') = '1', 'could not remove one of two admins (third)';
+  assert pg_temp.try_as('authenticated', 'a2@example.test', 'update public.team set role = ''viewer'' where email = ''a2@example.test''') = refuse, 'the last admin demoted himself (third)';
+  assert pg_temp.try_as('authenticated', 'a2@example.test', 'delete from public.team where email = ''a2@example.test''') = refuse, 'the last admin deleted himself (third)';
+  insert into public.team (email, role) values ('seed-admin@example.test', 'admin');
+  delete from public.team where email = 'a2@example.test';
 end $$;
 
 select 'access checks (part 2, local only) passed' as result, (select count(*) from public.team) as team_rows;

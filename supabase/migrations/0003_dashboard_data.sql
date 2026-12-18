@@ -21,7 +21,7 @@ create table public.brand_aliases (
   brand text not null
 );
 alter table public.brand_aliases enable row level security;
-revoke all on table public.brand_aliases from anon, public;
+revoke all on table public.brand_aliases from anon, authenticated, public;
 grant select, insert, update, delete on table public.brand_aliases to authenticated;
 
 -- 4.3: every results column, plus what the metrics need. security_invoker: the view runs with the caller's
