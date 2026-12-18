@@ -1,0 +1,213 @@
+'use strict';
+// ECharts option builders: pure functions from rows (as the SQL functions return them) to an option object, so
+// node can test them without a browser (dashboard/test/charts.test.js). Colours follow spec 5.3: organic = dark
+// blue, paid = light blue of the same hue plus a hatch, a highlighted brand in the accent with all others grey,
+// never more than 8 categorical colours, never two y axes.
+
+const F = typeof module !== 'undefined' ? require('./app.js') : window.Dash;
+
+const PALETTE = {
+  organic: '#1757ac', paid: '#84b9f3', accent: '#f47230', grey: '#c2c2c2', ink: '#191919', muted: '#666666',
+  grid: '#e7e7e7', bar: '#257de0', cheaper: '#257de0', premium: '#ec4647',
+  seq: ['#cce3fd', '#84b9f3', '#338ced', '#1b64be', '#0e3d7e'],   // one blue ramp for magnitude
+  categorical: ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'],
+  store: { express: '#1757ac', longtail: '#338ced', super_longtail: '#84b9f3', other: '#c2c2c2' },
+  promo: { paid_only: '#257de0', offer_only: '#f47230', both: '#00b894', neither: '#c2c2c2' },
+};
+const HATCH = { symbol: 'rect', dashArrayX: [1, 0], dashArrayY: [2, 4], rotation: Math.PI / 4, color: 'rgba(23, 87, 172, 0.6)' };
+const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
+// ECharts renders a string returned by a tooltip formatter as HTML, and names come from the database: escape them.
+const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const num = (v) => Number(v || 0);
+const axisPct = (v) => (v * 100).toFixed(0) + '%';
+
+function base(extra = {}) {
+  return { animation: false, textStyle: { fontFamily: FONT, color: PALETTE.ink },
+    grid: { left: 8, right: 28, top: 32, bottom: 8, containLabel: true }, ...extra };
+}
+
+function brandLabels(highlight) {   // the highlighted brand's name in the accent colour, bold
+  return { color: PALETTE.ink, formatter: (n) => (n === highlight ? '{hl|' + n + '}' : n),
+    rich: { hl: { color: PALETTE.accent, fontWeight: 'bold' } } };
+}
+
+function median(values) {
+  const v = values.filter((x) => Number.isFinite(x)).sort((a, b) => a - b);
+  if (!v.length) return 0;
+  const m = Math.floor(v.length / 2);
+  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+}
+
+const barHeight = (n) => 70 + 28 * n;   // px for n horizontal bars
+
+// Overview: ranked horizontal stacked bar, organic and paid, plus a tick for the weighted SoS on the same % axis.
+function sosBarOption(rows, { highlight = '' } = {}) {
+  const part = (name, key, color, decal) => ({ name, type: 'bar', stack: 'sos', barMaxWidth: 22,
+    data: rows.map((r) => num(r[key])), itemStyle: { color, ...(decal ? { decal } : {}) } });
+  return base({
+    legend: { top: 0, textStyle: { color: PALETTE.muted } },
+    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: (ps) => {
+      const r = rows[ps[0].dataIndex];
+      return `<b>${esc(r.brand)}</b><br>Share of search ${F.fmtPct(r.sos)} (mean over ${F.fmtInt(r.keywords)} keywords; ` +
+        `${F.fmtInt(r.slots)} of ${F.fmtInt(r.total_slots)} slots)` +
+        `<br>Organic ${F.fmtPct(r.organic_sos)} (${F.fmtInt(r.organic_slots)} slots)` +
+        `<br>Paid ${F.fmtPct(r.paid_sos)} (${F.fmtInt(r.paid_slots)} slots)` +
+        `<br>Weighted by position ${F.fmtPct(r.weighted_sos)}`;
+    } },
+    xAxis: { type: 'value', axisLabel: { formatter: axisPct, color: PALETTE.muted }, splitLine: { lineStyle: { color: PALETTE.grid } } },
+    yAxis: { type: 'category', inverse: true, data: rows.map((r) => r.brand), axisLabel: brandLabels(highlight) },
+    series: [part('Organic', 'organic_sos', PALETTE.organic), part('Paid', 'paid_sos', PALETTE.paid, HATCH),
+      { name: 'Weighted share (tick)', type: 'scatter', symbol: 'rect', symbolSize: [3, 24], z: 10,
+        itemStyle: { color: PALETTE.ink }, data: rows.map((r) => [num(r.weighted_sos), r.brand]) }],
+  });
+}
+
+// A one-hue grid, darker = more. cells: [{y, x, value, tip}]; ys keep the order given (top first).
+function heatmapOption(cells, ys, { highlight = '', label = true } = {}) {
+  const xs = [...new Set(cells.map((c) => c.x))].sort();
+  const max = Math.max(0.0001, ...cells.map((c) => c.value));
+  return base({
+    grid: { left: 8, right: 28, top: 8, bottom: 56, containLabel: true },
+    tooltip: { formatter: (p) => p.data.tip },
+    xAxis: { type: 'category', data: xs, splitArea: { show: true }, axisLabel: { color: PALETTE.muted, interval: 0, rotate: xs.length > 8 ? 45 : 0 } },
+    yAxis: { type: 'category', inverse: true, data: ys, axisLabel: brandLabels(highlight) },
+    visualMap: { min: 0, max, orient: 'horizontal', left: 'center', bottom: 0, calculable: false,
+      text: [axisPct(max), '0%'], inRange: { color: PALETTE.seq }, textStyle: { color: PALETTE.muted } },
+    series: [{ type: 'heatmap', label: { show: label && xs.length * ys.length <= 150, formatter: (p) => (p.data.value[2] * 100).toFixed(0),
+      fontSize: 11 }, itemStyle: { borderColor: '#fff', borderWidth: 1 },
+      data: cells.map((c) => ({ value: [xs.indexOf(c.x), ys.indexOf(c.y), c.value], tip: c.tip,
+        label: { color: c.value > max * 0.45 ? '#ffffff' : PALETTE.ink } })) }],
+  });
+}
+
+// Overview: brand x region (or PIN) share of search. rows = m_sos_by_region.
+function sosHeatmapOption(rows, { highlight = '', top = 12 } = {}) {
+  const ys = F.topBrands(rows, top);
+  const cells = rows.filter((r) => ys.includes(r.brand)).map((r) => ({ y: r.brand, x: r.place, value: num(r.sos),
+    tip: `<b>${esc(r.brand)}</b> in ${esc(r.place)}<br>${F.fmtPct(r.sos)} (mean over ${F.fmtInt(r.keywords)} keywords; ` +
+      `${F.fmtInt(r.slots)} of ${F.fmtInt(r.place_slots)} slots)` }));
+  return heatmapOption(cells, ys, { highlight });
+}
+
+// Ad pressure: brand x region ad intensity. rows = m_brand_ad_intensity_by_region.
+function adIntensityHeatmapOption(rows, { highlight = '', top = 12 } = {}) {
+  const ys = F.topBrands(rows, top);
+  const cells = rows.filter((r) => ys.includes(r.brand)).map((r) => ({ y: r.brand, x: r.region, value: num(r.ad_intensity),
+    tip: `<b>${esc(r.brand)}</b> in ${esc(r.region)}<br>Ad intensity ${F.fmtPct(r.ad_intensity)} (${F.fmtInt(r.paid_slots)} paid of ` +
+      `${F.fmtInt(r.slots)} slots)<br>Share of paid slots there ${F.fmtPct(r.share_of_paid)}` }));
+  return heatmapOption(cells, ys, { highlight });
+}
+
+// Overview: trend lines. The highlighted brand in the accent, the others grey (no highlight: categorical colours,
+// at most 8). rows = m_sos_trend.
+function trendOption(rows, { highlight = '', weekly = false } = {}) {
+  const periods = [...new Set(rows.map((r) => r.period))].sort();
+  const brands = [...new Set(rows.map((r) => r.brand))];
+  const cell = new Map(rows.map((r) => [r.brand + '|' + r.period, r]));
+  const colorOf = (b, i) => (highlight ? (b === highlight ? PALETTE.accent : PALETTE.grey) : PALETTE.categorical[i % 8]);
+  return base({
+    grid: { left: 8, right: 130, top: 16, bottom: 8, containLabel: true },
+    tooltip: { trigger: 'axis', formatter: (ps) => {
+      const first = cell.get(ps[0].seriesName + '|' + ps[0].axisValue);
+      return `<b>${weekly ? 'Week ending ' : ''}${esc(ps[0].axisValue)}</b><br>Keywords covered: ${first ? F.fmtInt(first.keywords_covered) : '–'}` + ps.map((p) => {
+        const r = cell.get(p.seriesName + '|' + p.axisValue);
+        if (!r) return '';
+        return `<br>${p.marker}${esc(p.seriesName)}: ${F.fmtPct(r.sos)} (${F.fmtInt(r.slots)} of ${F.fmtInt(r.period_slots)} slots read)`;
+      }).join('');
+    } },
+    xAxis: { type: 'category', data: periods, axisLabel: { color: PALETTE.muted } },
+    yAxis: { type: 'value', axisLabel: { formatter: axisPct, color: PALETTE.muted }, splitLine: { lineStyle: { color: PALETTE.grid } } },
+    series: brands.map((b, i) => ({ name: b, type: 'line', symbol: 'circle', symbolSize: b === highlight ? 7 : 4,
+      z: b === highlight ? 5 : 2, lineStyle: { width: b === highlight ? 3.5 : 1.5, color: colorOf(b, i) },
+      itemStyle: { color: colorOf(b, i) }, endLabel: { show: true, formatter: '{a}', color: b === highlight ? PALETTE.accent : PALETTE.muted },
+      labelLayout: { moveOverlap: 'shiftY' },
+      data: periods.map((p) => { const r = cell.get(b + '|' + p); return r ? num(r.sos) : null; }) })),
+  });
+}
+
+// Ranked horizontal bars of one share. rows already ordered; tip(r) builds the tooltip body.
+function rankedBarOption(rows, { nameKey, valueKey, tip, highlight = '', color = PALETTE.bar }) {
+  return base({
+    grid: { left: 8, right: 56, top: 16, bottom: 8, containLabel: true },
+    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: (ps) => tip(rows[ps[0].dataIndex]) },
+    xAxis: { type: 'value', axisLabel: { formatter: axisPct, color: PALETTE.muted }, splitLine: { lineStyle: { color: PALETTE.grid } } },
+    yAxis: { type: 'category', inverse: true, data: rows.map((r) => r[nameKey]), axisLabel: brandLabels(highlight) },
+    series: [{ type: 'bar', barMaxWidth: 20, data: rows.map((r) => ({ value: num(r[valueKey]),
+      itemStyle: { color: highlight && r[nameKey] === highlight ? PALETTE.accent : color } })),
+      label: { show: true, position: 'right', formatter: (p) => F.fmtPct(p.value), color: PALETTE.muted }}],
+  });
+}
+
+function paidByKeywordOption(rows) {   // m_ad_pressure_by_keyword
+  return rankedBarOption(rows, { nameKey: 'keyword', valueKey: 'paid_share', tip: (r) =>
+    `<b>${esc(r.keyword)}</b> (${esc(r.category || 'no category')})<br>Paid share of top N ${F.fmtPct(r.paid_share)} ` +
+    `(${F.fmtInt(r.paid_slots)} of ${F.fmtInt(r.slots)} slots)<br>Paid #1 rate ${F.fmtPct(r.paid_first_rate)} ` +
+    `(${F.fmtInt(r.paid_first_searches)} of ${F.fmtInt(r.searches)} searches)` });
+}
+
+function paidByBrandOption(rows, { highlight = '' } = {}) {   // m_paid_by_brand
+  return rankedBarOption(rows, { nameKey: 'brand', valueKey: 'share_of_paid', highlight, tip: (r) =>
+    `<b>${esc(r.brand)}</b><br>Share of paid slots ${F.fmtPct(r.share_of_paid)} (${F.fmtInt(r.paid_slots)} of ${F.fmtInt(r.all_paid_slots)})` +
+    `<br>Ad dependence ${F.fmtPct(r.ad_dependence)} (${F.fmtInt(r.paid_slots)} of its ${F.fmtInt(r.slots)} slots)` });
+}
+
+// Ad pressure: organic SoS (x) against paid SoS (y), dashed lines at the medians. rows = m_sos_by_brand.
+function scatterOption(rows, { highlight = '', labelled = 5 } = {}) {
+  const topNames = new Set(rows.slice(0, labelled).map((r) => r.brand));
+  const point = (r) => {
+    const named = topNames.has(r.brand) || r.brand === highlight;
+    return { value: [num(r.organic_sos), num(r.paid_sos)], name: r.brand, row: r,
+      itemStyle: { color: r.brand === highlight ? PALETTE.accent : PALETTE.grey },
+      symbolSize: r.brand === highlight ? 14 : 9,
+      label: { show: named, formatter: () => r.brand, position: 'right', color: r.brand === highlight ? PALETTE.accent : PALETTE.muted } };
+  };
+  const mx = median(rows.map((r) => num(r.organic_sos))), my = median(rows.map((r) => num(r.paid_sos)));
+  const line = { silent: true, symbol: 'none', lineStyle: { color: PALETTE.muted, type: 'dashed' }, label: { color: PALETTE.muted } };
+  return base({
+    grid: { left: 8, right: 90, top: 36, bottom: 28, containLabel: true },
+    tooltip: { formatter: (p) => `<b>${esc(p.data.name)}</b><br>Organic ${F.fmtPct(p.data.row.organic_sos)} (${F.fmtInt(p.data.row.organic_slots)} slots)` +
+      `<br>Paid ${F.fmtPct(p.data.row.paid_sos)} (${F.fmtInt(p.data.row.paid_slots)} slots)` },
+    xAxis: { type: 'value', name: 'Organic share →', nameLocation: 'middle', nameGap: 28, axisLabel: { formatter: axisPct }, splitLine: { lineStyle: { color: PALETTE.grid } } },
+    yAxis: { type: 'value', name: 'Paid share ↑', nameLocation: 'end', nameGap: 14, axisLabel: { formatter: axisPct }, splitLine: { lineStyle: { color: PALETTE.grid } } },
+    series: [{ type: 'scatter', data: rows.map(point),
+      markLine: { ...line, data: [{ xAxis: mx, label: { formatter: 'median organic', position: 'end' } },
+        { yAxis: my, label: { formatter: 'median paid', position: 'insideEndTop' } }] } }],
+  });
+}
+
+function stackedPercentOption(rows, { parts, colors, labels, tip }) {   // 100% horizontal stack per brand
+  const total = (r) => parts.reduce((a, k) => a + num(r[k]), 0) || 1;
+  return base({
+    legend: { top: 0, textStyle: { color: PALETTE.muted } },
+    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: (ps) => tip(rows[ps[0].dataIndex]) },
+    xAxis: { type: 'value', max: 1, axisLabel: { formatter: axisPct, color: PALETTE.muted }, splitLine: { lineStyle: { color: PALETTE.grid } } },
+    yAxis: { type: 'category', inverse: true, data: rows.map((r) => r.brand), axisLabel: { color: PALETTE.ink } },
+    series: parts.map((k) => ({ name: labels[k], type: 'bar', stack: 'mix', barMaxWidth: 22,
+      itemStyle: { color: colors[k] }, data: rows.map((r) => num(r[k]) / total(r)) })),
+  });
+}
+
+const PROMO_PARTS = ['paid_only', 'offer_only', 'both_paid_and_offer', 'neither'];
+function promotionMixOption(rows) {   // m_promotion_mix rows for one region (or summed over all), one row per brand
+  return stackedPercentOption(rows, { parts: PROMO_PARTS,
+    colors: { paid_only: PALETTE.promo.paid_only, offer_only: PALETTE.promo.offer_only, both_paid_and_offer: PALETTE.promo.both, neither: PALETTE.promo.neither },
+    labels: { paid_only: 'Paid ad only', offer_only: 'Offer only', both_paid_and_offer: 'Both', neither: 'Neither' },
+    tip: (r) => `<b>${esc(r.brand)}</b> (${F.fmtInt(r.slots)} slots)<br>Paid ad only ${F.fmtInt(r.paid_only)}<br>Offer only ${F.fmtInt(r.offer_only)}` +
+      `<br>Both ${F.fmtInt(r.both_paid_and_offer)}<br>Neither ${F.fmtInt(r.neither)}` });
+}
+
+function sumPromoByBrand(rows, region) {   // one row per brand for the chosen region ('' = all regions together)
+  const by = new Map();
+  for (const r of rows) {
+    if (region && r.region !== region) continue;
+    const t = by.get(r.brand) || { brand: r.brand, slots: 0, paid_only: 0, offer_only: 0, both_paid_and_offer: 0, neither: 0 };
+    for (const k of ['slots', ...PROMO_PARTS]) t[k] += num(r[k]);
+    by.set(r.brand, t);
+  }
+  return [...by.values()].sort((a, b) => b.slots - a.slots || (a.brand < b.brand ? -1 : 1));
+}
+
+const chartsApi = { PALETTE, HATCH, barHeight, median, sosBarOption, sosHeatmapOption, adIntensityHeatmapOption,
+  esc, trendOption, paidByKeywordOption, paidByBrandOption, scatterOption, promotionMixOption, sumPromoByBrand };
+if (typeof module !== 'undefined') module.exports = chartsApi;
+if (typeof window !== 'undefined') window.Charts = chartsApi;
