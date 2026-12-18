@@ -156,25 +156,45 @@ def reserve_request(day, cap):
     return change_state(take)
 
 
+LOCK_BYTES = 512  # run.lock is rewritten in place at this fixed size, so a reader never sees half of it
+
+
+class RunLock:
+    """The held run.lock: keep it until the run ends, then close() it.
+    update() rewrites the lock's JSON in one write (progress for the portal); lock_holder() reads it."""
+
+    def __init__(self, fh, info):
+        self.fh, self.info = fh, info
+        self.update()
+
+    def update(self, **fields):
+        self.info.update(fields)
+        os.pwrite(self.fh.fileno(), json.dumps(self.info).ljust(LOCK_BYTES).encode(), 0)
+
+    def close(self):
+        self.fh.close()
+
+
 def take_lock(run_id):
-    """Hold run.lock for this process: returns the open file (keep it open), or None if a run holds it.
-    The OS drops the lock when the process ends, even on a crash or kill -9, so a stale lock is impossible."""
+    """Hold run.lock for this process: returns a RunLock (keep it open), or None if a run holds it.
+    The OS drops the lock when the process ends, even on a crash or kill -9, so a stale lock is impossible.
+    A stop request left over from an earlier run is removed here."""
     DIR.mkdir(parents=True, exist_ok=True)
-    fh = open(DIR / "run.lock", "a+", encoding="utf-8")
+    fh = os.fdopen(os.open(DIR / "run.lock", os.O_RDWR | os.O_CREAT, 0o644), "r+", encoding="utf-8")
     try:
         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         fh.close()
         return None
-    fh.seek(0)
-    fh.truncate()
-    fh.write(json.dumps({"pid": os.getpid(), "since": now().isoformat(timespec="seconds"), "run_id": run_id}))
-    fh.flush()
-    return fh
+    clear_stop()
+    started = now().isoformat(timespec="seconds")
+    return RunLock(fh, {"pid": os.getpid(), "since": started, "run_id": run_id, "started_at": started,
+                        "pins_done": 0, "pins_total": 0, "requests_used": 0})
 
 
 def lock_holder():
-    """{"pid", "since", "run_id"} of the run holding run.lock, or None when no run is going."""
+    """{"pid", "since", "run_id", "started_at", "pins_done", "pins_total", "requests_used"} of the run holding
+    run.lock, or None when no run is going. pins_done and pins_total count searches (one term at one PIN)."""
     try:
         fh = open(DIR / "run.lock", encoding="utf-8")
     except FileNotFoundError:
@@ -188,6 +208,21 @@ def lock_holder():
             except ValueError:
                 return {}
         return None
+
+
+def request_stop(run_id):
+    """Ask the run with this ID to stop before its next search (the portal's Stop button)."""
+    write_json(DIR / "stop.json", {"run_id": run_id, "at": now().isoformat(timespec="seconds")})
+
+
+def stop_requested(run_id):
+    """True only for a request made for this very run; one left for another run is ignored."""
+    request = read_json(DIR / "stop.json", None)
+    return isinstance(request, dict) and request.get("run_id") == run_id
+
+
+def clear_stop():
+    (DIR / "stop.json").unlink(missing_ok=True)
 
 
 class SupabaseUnavailable(RuntimeError):
@@ -424,9 +459,12 @@ def push_runs(run_ids, out=log):
             out(f"Run {run_id}: push failed ({exc}); will retry")
 
 
-def run(sheet, cfg, run_id, *, search_fn=blinkit_search, lookup=None, sleep=time.sleep, clock=now):
-    """One sweep run. Saves its rows, a runs.jsonl record and state; returns the record."""
+def run(sheet, cfg, run_id, *, search_fn=blinkit_search, lookup=None, sleep=time.sleep, clock=now, lock=None):
+    """One sweep run. Saves its rows, a runs.jsonl record and state; returns the record.
+    With lock (the run's RunLock) it keeps the lock's progress fields current. It stops before the next search
+    when the portal has asked this run to (status "stopped")."""
     start = clock()
+    note = lock.update if lock is not None else (lambda **fields: None)
     pins = [p for p in sheet["pins"] if p["pin"] not in cfg["exclude_pins"]]
     keywords = [k for k in sheet["keywords"] if k["keyword"] not in cfg["exclude_keywords"]]
 
@@ -444,15 +482,21 @@ def run(sheet, cfg, run_id, *, search_fn=blinkit_search, lookup=None, sleep=time
     found, geo_requests, left_out = geocode_pins(pins, lookup=lookup or nominatim, sleep=sleep)
     pairs = [(p, k) for p in pins if p["pin"] in found for k in chosen]
     random.shuffle(pairs)
+    note(pins_done=0, pins_total=len(pairs), requests_used=0)
 
     rows, errors, requests, status, error = [], 0, 0, None, ""
     for i, (p, k) in enumerate(pairs):
+        note(pins_done=i)
         if i:
             sleep(random.uniform(*GAP_S))
+        if stop_requested(run_id):
+            status, error = "stopped", "stopped by you"
+            break
         if not reserve_request(clock().date().isoformat(), cfg["daily_request_cap"]):
             status, error = "capped", f"daily ceiling of {cfg['daily_request_cap']} Blinkit requests reached"
             break
         requests += 1
+        note(requests_used=requests)
         where = f"{k['keyword']} @ {p['pin']}"
         try:
             code, data = search_fn(k["keyword"], found[p["pin"]])
@@ -478,6 +522,8 @@ def run(sheet, cfg, run_id, *, search_fn=blinkit_search, lookup=None, sleep=time
         for r in got:
             r["Category"], r["Run ID"] = k["category"], run_id
         rows.extend(got)
+    else:
+        note(pins_done=len(pairs))  # the loop ran to its end
     if status is None:
         status = "partial" if errors or left_out else "done"
 
@@ -520,7 +566,7 @@ def run(sheet, cfg, run_id, *, search_fn=blinkit_search, lookup=None, sleep=time
         "keywords": [k["keyword"] for k in chosen], "pins": len({r["PIN code"] for r in rows}), "rows": len(rows),
         "status": status, "blinkit_requests": requests, "nominatim_requests": geo_requests,
         "left_out": left_out, "errors": errors, "error": error, "duplicates_dropped": dropped,
-        "top_n": sheet["top_n"], "cycle": cycle,
+        "top_n": sheet["top_n"], "cycle": cycle, "pins_planned": len(found),
     }
     append_record(record)
     log(f"Run {run_id}: {status}, {len(rows)} rows, {requests} Blinkit + {geo_requests} Nominatim requests"
@@ -589,7 +635,7 @@ def start_run(run_id, lock):
     cfg = load_config()
     cycle = load_state().get("cycle", 0)
     try:
-        return run(get_lists(fresh=True), cfg, run_id)
+        return run(get_lists(fresh=True), cfg, run_id, lock=lock)
     except Exception as exc:
         # A crash or a failed start shows in the runs table instead of vanishing. Counts are unknown here,
         # and an error never counts toward the breaker (it is not a Blinkit failure).
@@ -599,6 +645,7 @@ def start_run(run_id, lock):
                        "top_n": cfg["top_n"], "cycle": cycle})
         raise
     finally:
+        clear_stop()  # a stop request never outlives its run, whichever way the run ended
         lock.close()
         push_runs([run_id])  # right after the run's files and runs.jsonl line; a failed push waits for a tick
 
@@ -1232,6 +1279,90 @@ def _t_cycle():
     assert load_state()["cycle"] == 3
 
 
+def _t_progress_and_stop():
+    import contextlib
+    import io
+    global supabase_http
+    _warm_cache()
+    nosleep = lambda s: None  # noqa: E731
+    # run.lock carries the run's progress, rewritten whole each time
+    lock = take_lock("p1")
+    assert lock_holder() == {"pid": os.getpid(), "since": lock.info["since"], "run_id": "p1", "started_at": lock.info["since"],
+                             "pins_done": 0, "pins_total": 0, "requests_used": 0}
+    lock.update(pins_done=3, pins_total=20, requests_used=3)
+    assert lock_holder()["pins_done"] == 3 and lock_holder()["pins_total"] == 20 and lock_holder()["requests_used"] == 3
+    assert len((DIR / "run.lock").read_bytes()) == LOCK_BYTES
+    lock.close()
+    assert lock_holder() is None
+    # a stop request counts only for its own run, and a new run removes an old one
+    request_stop("p1")
+    assert stop_requested("p1") and not stop_requested("p2") and not stop_requested("")
+    clear_stop()
+    assert not stop_requested("p1")
+    request_stop("old")
+    take_lock("p2").close()
+    assert not (DIR / "stop.json").exists()
+    # progress during a run: the lock shows searches done and requests used after each one
+    seen, ok_calls = [], []
+
+    def watch(kw, loc):
+        seen.append({k: lock_holder()[k] for k in ("pins_done", "pins_total", "requests_used")})
+        return 200, _fake_page()
+
+    lock = take_lock("p3")
+    with contextlib.redirect_stdout(io.StringIO()):
+        rec = run(_SHEET, DEFAULT_CONFIG, "p3", search_fn=watch, sleep=nosleep, lock=lock)
+    assert seen == [{"pins_done": 0, "pins_total": 3, "requests_used": 1}, {"pins_done": 1, "pins_total": 3, "requests_used": 2},
+                    {"pins_done": 2, "pins_total": 3, "requests_used": 3}]
+    assert lock_holder()["pins_done"] == 3 and rec["status"] == "done" and rec["pins_planned"] == 3
+    lock.close()
+    # a request for another run is ignored
+    request_stop("someone-else")
+    lock = take_lock("p4")
+    request_stop("someone-else")
+    with contextlib.redirect_stdout(io.StringIO()):
+        rec = run(_SHEET, DEFAULT_CONFIG, "p4", search_fn=lambda kw, loc: (200, _fake_page()), sleep=nosleep, lock=lock)
+    assert rec["status"] == "done" and rec["blinkit_requests"] == 3
+    lock.close()
+    # Stop pressed during the first search: no second search, status stopped, rows so far kept
+    fake = supabase_http = _FakeSupabase()
+    _supabase_env()
+    lock = take_lock("2026-01-05_050000")
+    before = load_state()["requests"][now().date().isoformat()]
+    calls = []
+
+    def stop_after_first(kw, loc):
+        calls.append(kw)
+        request_stop("2026-01-05_050000")
+        return 200, _fake_page()
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        rec = run(_SHEET, DEFAULT_CONFIG, "2026-01-05_050000", search_fn=stop_after_first, sleep=nosleep, lock=lock)
+    assert len(calls) == 1 and rec["status"] == "stopped" and rec["error"] == "stopped by you"
+    assert rec["blinkit_requests"] == 1 and rec["rows"] == 10 and rec["pins"] == 1 and rec["pins_planned"] == 3
+    assert load_state()["requests"][now().date().isoformat()] == before + 1       # only the search that was sent counts
+    assert lock_holder()["pins_done"] == 1 and not load_state().get("consecutive_failures")
+    assert len(read_json(DIR / "runs" / "2026-01-05_050000.json", [])) == 10
+    lock.close()
+    # and it pushes what it collected, with status stopped
+    assert push("2026-01-05_050000") == "Pushed: 10 rows"
+    pushed = fake.pushes()[-1]
+    assert pushed["run"]["status"] == "stopped" and len(pushed["rows"]) == 10 and load_state()["pushed"] == ["2026-01-05_050000"]
+    # a stop request never outlives its run: not after a crash on the way in either
+    supabase_http = _offline             # Supabase unreachable and no saved lists: start_run fails
+    request_stop("p6")
+    lock = take_lock("p6")
+    request_stop("p6")
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            start_run("p6", lock)            # no lists to read: the run fails to start
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("expected RuntimeError from start_run")
+    assert not (DIR / "stop.json").exists() and lock_holder() is None
+
+
 def _t_migration():
     sql = (HERE.parent / "supabase" / "migrations" / "0001_init.sql").read_text(encoding="utf-8")
 
@@ -1262,6 +1393,9 @@ def _t_migration():
     assert "public.push_run(" in checks and checks.count("delete from public.runs where run_id = 'test-push_run-checks'") == 2
     assert '"top_n": 7' in checks and '"top_n": 5' in checks       # top_n stored, then updated on a re-push
     assert '"cycle": 3' in checks and '"cycle": 4' in checks       # cycle too
+    stopped_sql = (HERE.parent / "supabase" / "migrations" / "0007_run_status_stopped.sql").read_text(encoding="utf-8")
+    assert "drop constraint if exists runs_status_check" in stopped_sql      # a stopped run must be pushable
+    assert "check (status in ('done', 'capped', 'blocked', 'partial', 'error', 'stopped'))" in stopped_sql
 
 
 def selftest():
