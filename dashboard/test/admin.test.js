@@ -16,14 +16,14 @@ test('validPin: exactly 6 digits after trimming', () => {
   for (const bad of ['', '56003', '5600345', '56003a', '560 034', null]) assert.equal(A.validPin(bad), false, String(bad));
 });
 
-test('writeError maps refusals, keeps the last-admin message as is, flags auth', () => {
+test('writeError maps refusals, keeps the last-admin message as is, leaves auth to Dash.classifyError', () => {
   const only = 'Only admins can change this.';
   assert.deepEqual(A.writeError({ code: '42501', message: 'x' }), { kind: 'refused', text: only });
   assert.deepEqual(A.writeError({ message: 'new row violates row-level security policy for table "pins"' }), { kind: 'refused', text: only });
   assert.deepEqual(A.writeError({ message: 'permission denied: insufficient privilege' }), { kind: 'refused', text: only });
   assert.deepEqual(A.writeError({ message: 'The team must keep at least one admin.' }),
     { kind: 'plain', text: 'The team must keep at least one admin.' });
-  assert.equal(A.writeError({ message: 'JWT expired', status: 401 }).kind, 'auth');
+  assert.equal(A.writeError({ message: 'JWT expired', status: 401 }).kind, 'plain');   // auth and network go through Dash.classifyError
   assert.equal(A.writeError({ message: 'duplicate key value' }).text, 'duplicate key value');
 });
 
