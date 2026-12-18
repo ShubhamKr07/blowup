@@ -9,7 +9,7 @@ const F = typeof module !== 'undefined' ? require('./app.js') : window.Dash;
 const PALETTE = {
   organic: '#1757ac', paid: '#84b9f3', accent: '#f47230', grey: '#c2c2c2', ink: '#191919', muted: '#666666',
   categorical: ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'],
-  grid: '#e7e7e7', surface: '#ffffff', bar: '#257de0', red: '#ec4647', cheaper: '#0b9aa8', premium: '#a0602d',   // diverging pair: teal-cyan and brown, in no other palette here (validated); grey at 1.00; the status red stays out
+  grid: '#e7e7e7', surface: '#ffffff', bar: '#257de0', red: '#ec4647', cheaper: '#5e7d00', premium: '#a03c78',   // diverging pair: olive and plum, in no other palette here; validated as a pair and against every series, blue, accent and red (only olive vs series green #008a17 is close under deutan, on different tabs); grey at 1.00
   seq: ['#cce3fd', '#84b9f3', '#338ced', '#1b64be', '#0e3d7e'],   // one blue ramp for magnitude
   store: { express: '#1757ac', longtail: '#338ced', super_longtail: '#84b9f3', other: '#c2c2c2' },
 };
