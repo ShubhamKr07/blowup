@@ -645,6 +645,192 @@ begin
   perform pg_temp.expect_error('select * from public.filtered_slots(''{"from": "2019-01-13", "to": "2020-01-14", "lookback": 7}'')',
     'The date range is longer than 366 days.');
 end $$;
+-- m_ad_pressure_by_keyword, m_paid_by_brand, m_brand_ad_intensity_by_region, m_promotion_mix.
+do $$
+declare
+  jan constant jsonb := '{"from": "2020-01-01", "to": "2020-01-31"}';
+begin
+  -- kw1: 3 searches, 12 slots, 3 paid; slot 1 paid in 2 searches (S1, S4). kw2: 1 search, 3 slots, 1 paid, slot 1 paid.
+  assert (select searches = 3 and slots = 12 and paid_slots = 3 and pg_temp.near(paid_share, 0.25)
+                 and paid_first_searches = 2 and pg_temp.near(paid_first_rate, 2.0 / 3) and category = 'Tz C1'
+          from public.m_ad_pressure_by_keyword(jan) where keyword = 'tz kw1'), 'm_ad_pressure_by_keyword: kw1';
+  assert (select searches = 1 and slots = 3 and paid_slots = 1 and pg_temp.near(paid_share, 1.0 / 3)
+                 and paid_first_searches = 1 and pg_temp.near(paid_first_rate, 1) and category = 'Tz C2'
+          from public.m_ad_pressure_by_keyword(jan) where keyword = 'tz kw2'), 'm_ad_pressure_by_keyword: kw2';
+  assert array(select keyword from public.m_ad_pressure_by_keyword(jan)) = array['tz kw2', 'tz kw1'],
+    'm_ad_pressure_by_keyword: highest paid share first';
+
+  -- Paid slots: Alpha 2 (of 5 slots), Beta 2 (of 4); 4 in all. Brands with no paid slot are left out.
+  assert (select count(*) = 2 from public.m_paid_by_brand(jan)), 'm_paid_by_brand: two brands buy ads';
+  assert (select slots = 5 and paid_slots = 2 and all_paid_slots = 4 and pg_temp.near(share_of_paid, 0.5)
+                 and pg_temp.near(ad_dependence, 0.4) from public.m_paid_by_brand(jan) where brand = 'Tz Alpha'),
+    'm_paid_by_brand: Alpha';
+  assert (select slots = 4 and pg_temp.near(share_of_paid, 0.5) and pg_temp.near(ad_dependence, 0.5)
+          from public.m_paid_by_brand(jan) where brand = 'Tz Beta'), 'm_paid_by_brand: Beta';
+
+  -- TzR1 has 3 paid slots (Alpha S1:1, Beta S2:1, Alpha S3:2); TzR2 has 1 (Beta S4:1).
+  assert (select count(*) = 8 from public.m_brand_ad_intensity_by_region(jan)), 'm_brand_ad_intensity_by_region: 8 rows';
+  assert (select slots = 4 and paid_slots = 2 and region_paid_slots = 3 and pg_temp.near(ad_intensity, 0.5)
+                 and pg_temp.near(share_of_paid, 2.0 / 3)
+          from public.m_brand_ad_intensity_by_region(jan) where brand = 'Tz Alpha' and region = 'TzR1'),
+    'm_brand_ad_intensity_by_region: Alpha in TzR1';
+  assert (select pg_temp.near(ad_intensity, 1.0 / 3) and pg_temp.near(share_of_paid, 1.0 / 3)
+          from public.m_brand_ad_intensity_by_region(jan) where brand = 'Tz Beta' and region = 'TzR1'),
+    'm_brand_ad_intensity_by_region: Beta in TzR1';
+  assert (select ad_intensity = 0 and share_of_paid = 0 and region_paid_slots = 1
+          from public.m_brand_ad_intensity_by_region(jan) where brand = 'Tz Alpha' and region = 'TzR2'),
+    'm_brand_ad_intensity_by_region: Alpha in TzR2 buys none';
+  assert (select pg_temp.near(ad_intensity, 1) and pg_temp.near(share_of_paid, 1)
+          from public.m_brand_ad_intensity_by_region(jan) where brand = 'Tz Beta' and region = 'TzR2'),
+    'm_brand_ad_intensity_by_region: Beta in TzR2';
+
+  -- Alpha in TzR1: paid only S3:2, offer only S1:3, both S1:1, neither S2:2. Beta in TzR1: both S2:1; S1:2 and S3:3
+  -- (offer is an empty string) have neither. Beta in TzR2: both S4:1.
+  assert (select slots = 4 and paid_only = 1 and offer_only = 1 and both_paid_and_offer = 1 and neither = 1
+          from public.m_promotion_mix(jan) where brand = 'Tz Alpha' and region = 'TzR1'), 'm_promotion_mix: Alpha in TzR1';
+  assert (select slots = 3 and paid_only = 0 and offer_only = 0 and both_paid_and_offer = 1 and neither = 2
+          from public.m_promotion_mix(jan) where brand = 'Tz Beta' and region = 'TzR1'), 'm_promotion_mix: Beta in TzR1';
+  assert (select slots = 1 and both_paid_and_offer = 1
+          from public.m_promotion_mix(jan) where brand = 'Tz Beta' and region = 'TzR2'), 'm_promotion_mix: Beta in TzR2';
+  assert (select bool_and(slots = paid_only + offer_only + both_paid_and_offer + neither) and sum(slots) = 15
+          from public.m_promotion_mix(jan)), 'm_promotion_mix: the four parts add up to all slots';
+end $$;
+
+-- m_discount_by_brand (discount = (MRP - price) / MRP): Alpha .2 .1 .1 .12 .05; Beta 0 0 .1 .2; Minimalist 0 .1.
+do $$
+declare
+  jan constant jsonb := '{"from": "2020-01-01", "to": "2020-01-31"}';
+begin
+  assert (select slots = 5 and listings = 5 and pg_temp.near(median, 0.1) and pg_temp.near(p25, 0.1)
+                 and pg_temp.near(p75, 0.12) and pg_temp.near(min, 0.05) and pg_temp.near(max, 0.2)
+          from public.m_discount_by_brand(jan) where brand = 'Tz Alpha'), 'm_discount_by_brand: Alpha';
+  assert (select listings = 4 and pg_temp.near(median, 0.05) and pg_temp.near(p25, 0) and pg_temp.near(p75, 0.125)
+                 and min = 0 and pg_temp.near(max, 0.2)
+          from public.m_discount_by_brand(jan) where brand = 'Tz Beta'), 'm_discount_by_brand: Beta';
+  assert (select listings = 2 and pg_temp.near(median, 0.05) and min = 0 and pg_temp.near(max, 0.1)
+          from public.m_discount_by_brand(jan) where brand = 'Tz Minimalist'), 'm_discount_by_brand: Minimalist';
+  assert (select count(*) = 5 from public.m_discount_by_brand(jan)), 'm_discount_by_brand: five brands';
+end $$;
+
+-- m_price_index. Unit prices per 100 ml in kw1: 200 160 180 150 140 220 180 170 190 (median 180); in kw2: 200 150 50
+-- (median 150). Per 100 g in kw1: 40 36 (median 38). Alpha: (4 x 195/180 + 1 x 150/150) / 5, and so on.
+do $$
+declare
+  jan constant jsonb := '{"from": "2020-01-01", "to": "2020-01-31"}';
+begin
+  assert (select count(*) = 5 from public.m_price_index(jan)), 'm_price_index: five brand-unit rows';
+  assert (select unit = 'ml' and pg_temp.near(price_index, (4 * 195.0 / 180 + 1) / 5) and median_unit_price = 190
+                 and priced_slots = 5 and left_out_slots = 0
+          from public.m_price_index(jan) where brand = 'Tz Alpha'), 'm_price_index: Alpha';
+  assert (select pg_temp.near(price_index, (2 * 170.0 / 180 + 200.0 / 150) / 3) and median_unit_price = 180
+                 and priced_slots = 3 and left_out_slots = 1
+          from public.m_price_index(jan) where brand = 'Tz Beta'), 'm_price_index: Beta (pack of 3 left out)';
+  assert (select pg_temp.near(price_index, (2 * 160.0 / 180 + 50.0 / 150) / 3) and median_unit_price = 150
+          from public.m_price_index(jan) where brand = 'Tz Dot & Key'), 'm_price_index: Dot & Key';
+  assert (select pg_temp.near(price_index, 140.0 / 180) and priced_slots = 1
+          from public.m_price_index(jan) where brand = 'Tz Gamma'), 'm_price_index: Gamma';
+  assert (select unit = 'g' and pg_temp.near(price_index, 1) and median_unit_price = 38 and priced_slots = 2
+          from public.m_price_index(jan) where brand = 'Tz Minimalist'), 'm_price_index: Minimalist is priced per 100 g';
+  assert array(select brand from public.m_price_index(jan))
+         = array['Tz Minimalist', 'Tz Dot & Key', 'Tz Gamma', 'Tz Alpha', 'Tz Beta'], 'm_price_index: g first, then cheapest first';
+end $$;
+
+-- m_pack_size and m_brand_pack_size (ties go to the smaller pack).
+do $$
+declare
+  jan constant jsonb := '{"from": "2020-01-01", "to": "2020-01-31"}';
+begin
+  assert (select count(*) = 3 and min(place_kind) = 'region' from public.m_pack_size(jan)), 'm_pack_size: three cells';
+  assert (select pack_size = '50 ml' and pack_slots = 4 and cell_slots = 7 and pg_temp.near(share, 4.0 / 7)
+          from public.m_pack_size(jan) where keyword = 'tz kw1' and place = 'TzR1'), 'm_pack_size: kw1 in TzR1';
+  -- TzR2 kw1: 100 ml twice (100 ml and 100 ml), 1500 g twice (1.5 kg x2): a tie; the smaller pack wins.
+  assert (select pack_size = '100 ml' and pack_slots = 2 and cell_slots = 5 and pg_temp.near(share, 0.4)
+          from public.m_pack_size(jan) where keyword = 'tz kw1' and place = 'TzR2'), 'm_pack_size: tie goes to 100 ml';
+  assert (select pack_size = '30 ml' and pg_temp.near(share, 2.0 / 3)
+          from public.m_pack_size(jan) where keyword = 'tz kw2' and place = 'TzR1'), 'm_pack_size: kw2 in TzR1';
+  -- One region: PINs. PIN 900001 kw1: 50 ml twice and 100 ml twice (one is 2 x 50 ml): tie, 50 ml.
+  assert (select count(*) = 3 and min(place_kind) = 'pin' from public.m_pack_size(jan || '{"regions": ["TzR1"]}')),
+    'm_pack_size: one region gives PINs';
+  assert (select pack_size = '50 ml' and pg_temp.near(share, 0.5)
+          from public.m_pack_size(jan || '{"regions": ["TzR1"]}') where keyword = 'tz kw1' and place = '900001'),
+    'm_pack_size: PIN 900001 tie';
+  assert (select pack_size = '50 ml' and pg_temp.near(share, 2.0 / 3)
+          from public.m_pack_size(jan || '{"regions": ["TzR1"]}') where keyword = 'tz kw1' and place = '900002'),
+    'm_pack_size: PIN 900002';
+  -- An unparsed size shows as its raw text, with no quantity.
+  assert (select pack_size = 'pack of 3' and pack_qty is null and pack_unit is null and share = 1
+          from public.m_pack_size(jan || '{"pins": ["900002"], "merchant_types": ["longtail"]}')), 'm_pack_size: raw size text';
+
+  assert (select count(*) = 8 from public.m_brand_pack_size(jan)), 'm_brand_pack_size: eight brand-keyword rows';
+  assert (select pack_size = '50 ml' and pack_slots = 2 and brand_slots = 4 and pg_temp.near(share, 0.5)
+          from public.m_brand_pack_size(jan) where brand = 'Tz Alpha' and keyword = 'tz kw1'),
+    'm_brand_pack_size: Alpha kw1 tie, 50 ml';
+  assert (select pack_size = '30 ml' and share = 1
+          from public.m_brand_pack_size(jan) where brand = 'Tz Alpha' and keyword = 'tz kw2'), 'm_brand_pack_size: Alpha kw2';
+  assert (select pack_size = '50 ml' and pg_temp.near(share, 2.0 / 3)
+          from public.m_brand_pack_size(jan) where brand = 'Tz Beta' and keyword = 'tz kw1'), 'm_brand_pack_size: Beta kw1';
+  assert (select pack_size = '1500 g' and share = 1 and brand_slots = 2
+          from public.m_brand_pack_size(jan) where brand = 'Tz Minimalist' and keyword = 'tz kw1'),
+    'm_brand_pack_size: Minimalist (alias joined)';
+end $$;
+
+-- m_dark_store_mix, m_stores_by_pin, m_explore.
+do $$
+declare
+  jan constant jsonb := '{"from": "2020-01-01", "to": "2020-01-31"}';
+  d record;
+begin
+  -- Express stores in the filtered slots: tzs1, tzs4, tzs6 (3).
+  select * into d from public.m_dark_store_mix(jan) where brand = 'Tz Alpha';
+  assert d.slots = 5 and d.express_slots = 4 and d.longtail_slots = 1 and d.super_longtail_slots = 0 and d.other_slots = 0,
+    'm_dark_store_mix: Alpha slots by type';
+  assert pg_temp.near(d.express_share, 0.8) and d.brand_express_stores = 3 and d.all_express_stores = 3
+         and pg_temp.near(d.store_reach, 1), 'm_dark_store_mix: Alpha express share and reach';
+  select * into d from public.m_dark_store_mix(jan) where brand = 'Tz Beta';
+  assert d.express_slots = 3 and d.longtail_slots = 1 and pg_temp.near(d.express_share, 0.75)
+         and d.brand_express_stores = 2 and pg_temp.near(d.store_reach, 2.0 / 3), 'm_dark_store_mix: Beta';
+  select * into d from public.m_dark_store_mix(jan) where brand = 'Tz Gamma';
+  assert pg_temp.near(d.store_reach, 1.0 / 3) and d.express_share = 1, 'm_dark_store_mix: Gamma';
+  select * into d from public.m_dark_store_mix(jan) where brand = 'Tz Dot & Key';
+  assert d.express_slots = 0 and d.longtail_slots = 2 and d.super_longtail_slots = 1 and d.store_reach = 0,
+    'm_dark_store_mix: Dot & Key';
+  select * into d from public.m_dark_store_mix(jan) where brand = 'Tz Minimalist';
+  assert d.longtail_slots = 1 and d.other_slots = 1 and d.express_share = 0, 'm_dark_store_mix: a slot with no store type is other';
+  assert (select bool_and(slots = express_slots + longtail_slots + super_longtail_slots + other_slots)
+          from public.m_dark_store_mix(jan)), 'm_dark_store_mix: the types add up to all slots';
+
+  assert (select count(*) = 7 from public.m_stores_by_pin(jan)), 'm_stores_by_pin: seven PIN-store rows (no-store slot left out)';
+  assert (select searches = 2 and slots = 4 and first_day = date '2020-01-10' and last_day = date '2020-01-10'
+                 and merchant_type = 'express' and region = 'TzR1'
+          from public.m_stores_by_pin(jan) where pin_code = '900001' and merchant_store_id = 'tzs1'), 'm_stores_by_pin: tzs1';
+  assert (select slots = 2 and first_day = date '2020-01-14' from public.m_stores_by_pin(jan)
+          where pin_code = '900002' and merchant_store_id = 'tzs4'), 'm_stores_by_pin: tzs4 (India day)';
+  assert (select slots = 2 and first_day = date '2020-01-16' and merchant_type = 'longtail'
+          from public.m_stores_by_pin(jan) where pin_code = '900003' and merchant_store_id = 'tzs7'), 'm_stores_by_pin: tzs7';
+  -- January plus February (N = 2): tzs1 at PIN 900001 is seen in S1, S2 and the February search.
+  assert (select searches = 3 and slots = 6 and first_day = date '2020-01-10' and last_day = date '2020-02-10'
+          from public.m_stores_by_pin('{"from": "2020-01-01", "to": "2020-02-29"}')
+          where pin_code = '900001' and merchant_store_id = 'tzs1'), 'm_stores_by_pin: first and last day over two months';
+
+  -- m_explore: newest first. 15 slots: S4 (5), S3 (3), S2 (3), S1 (4).
+  assert (select count(*) = 5 and count(*) filter (where pin_code = '900003') = 5 from public.m_explore(jan, 1, 5)),
+    'm_explore: page 1 is the newest search (PIN 900003)';
+  assert (select pin_code = '900003' and slot = 1 and brand_display = 'Tz Beta' and day = date '2020-01-16'
+                 and pg_temp.near(unit_price, 180)
+          from (select * from public.m_explore(jan, 1, 5) limit 1) e), 'm_explore: first row, day and unit_price columns';
+  assert (select count(*) = 5 from public.m_explore(jan, 2, 5)) and (select count(*) = 5 from public.m_explore(jan, 3, 5)),
+    'm_explore: pages 2 and 3 have 5 rows';
+  assert (select pin_code = '900001' and keyword = 'tz kw1' and slot = 4 and brand_display = 'Tz Dot & Key'
+          from (select * from public.m_explore(jan, 3, 5) offset 4) e), 'm_explore: the oldest slot is last';
+  assert (select count(*) = 0 from public.m_explore(jan, 4, 5)), 'm_explore: page 4 is empty';
+  assert (select count(*) = 15 from public.m_explore(jan, 1, 500)), 'm_explore: page_size 500 is allowed';
+  perform pg_temp.expect_error('select * from public.m_explore(''{"from": "2020-01-01", "to": "2020-01-31"}'', 1, 501)',
+    'page_size must be between 1 and 500.');
+  perform pg_temp.expect_error('select * from public.m_explore(''{"from": "2020-01-01", "to": "2020-01-31"}'', 1, 0)',
+    'page_size must be between 1 and 500.');
+  perform pg_temp.expect_error('select * from public.m_explore(''{"from": "2020-01-01", "to": "2020-01-31"}'', 0, 10)',
+    'page must be 1 or more.');
+end $$;
 -- >>> NEW CHECKS GO ABOVE THIS LINE <<<
 
 delete from public.runs where run_id like 'test-dash-%';
