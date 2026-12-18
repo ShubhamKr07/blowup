@@ -42,7 +42,7 @@ from raw_response_model import COLUMNS  # noqa: E402
 SWEEP_SCRIPT = SCRIPT.parent / "scheduled_sweep.py"
 SWEEP_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}_\d{6}|all)\.(csv|json)$")
 STATIC_DIR = (Path(__file__).resolve().parent / "static").resolve()
-STATIC_RE = re.compile(r"^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*\.(html|js|css)$")  # one plain file name, no folders
+STATIC_RE = re.compile(r"^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*\.(html|js)$")  # one plain file name, no folders
 STATIC_TYPES = {"html": "text/html", "js": "text/javascript"}
 PUSH_LOCK = threading.Lock()  # one portal push at a time
 DEFAULT_PACE = 1.25  # minutes per Blinkit request until 3 runs have shown the real pace

@@ -10,6 +10,7 @@
   let draft = null;          // unsaved settings
   let starting = false, startedAt = 0;   // Start pressed, run not yet seen holding the lock
   let lastRunId = null;      // the run seen last time, to notice when it ends
+  let sending = null;        // {id, since}: a run that just ended and may still be sending its results
   let pollTimer = null, flashTimer = null, saveTimer = null, holdBanner = false;   // holdBanner: Send now is working or its result is showing
   const openRuns = new Set(), dayOpen = new Set(), rowNote = new Map();
   let dayInit = false, runsSig = '', reloadKeep = false;   // runsSig: what the Runs list was last built from
@@ -75,11 +76,13 @@
     if (S.running && S.running.run_id) starting = false;
     else if (starting && now() - startedAt > 30000) starting = false;
     const runId = S.running && S.running.run_id ? S.running.run_id : null;
-    if (lastRunId && !runId) {
-      const m = H.finishMessage(S.runs.find((r) => r.run_id === lastRunId));
-      fb($('#actFb'), m.text, m.ok ? 'ok' : 'bad');
-    }
+    if (lastRunId && !runId) sending = { id: lastRunId, since: now() };
     lastRunId = runId;
+    if (sending) {   // the sweep releases its lock before it pushes: give the push up to a minute before saying "use Retry"
+      const r = S.runs.find((x) => x.run_id === sending.id);
+      if (r && !r.pushed && now() - sending.since < 60000) fb($('#actFb'), 'Run ended. Sending results to the dashboard…', 'ok');
+      else { const m = H.finishMessage(r); fb($('#actFb'), m.text, m.ok ? 'ok' : 'bad'); sending = null; }
+    }
     reloadKeep = false;
     if (first || !draft) {
       draft = saved();
@@ -94,7 +97,7 @@
   }
   function schedulePoll() {
     clearTimeout(pollTimer);
-    pollTimer = setTimeout(() => load(false), (S && S.running) || starting ? POLL_RUNNING_MS : POLL_IDLE_MS);
+    pollTimer = setTimeout(() => load(false), (S && S.running) || starting || sending ? POLL_RUNNING_MS : POLL_IDLE_MS);
   }
   function renderAll() { renderStatus(); renderRuns(); renderPlan(); renderReload(); }
 
