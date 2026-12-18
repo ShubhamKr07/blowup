@@ -46,6 +46,7 @@ create policy results_select on public.results for select to authenticated using
 create policy pins_select on public.pins for select to authenticated using ((select public.is_member()));
 create policy keywords_select on public.keywords for select to authenticated using ((select public.is_member()));
 create policy brand_aliases_select on public.brand_aliases for select to authenticated using ((select public.is_member()));
+create policy brand_name_counts_select on public.brand_name_counts for select to authenticated using ((select public.is_member()));
 create policy team_select on public.team for select to authenticated using ((select public.is_member()));
 
 -- Write: admins, on the four tables the dashboard edits.

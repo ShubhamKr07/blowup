@@ -839,6 +839,44 @@ begin
   perform pg_temp.expect_error('select * from public.m_explore(''{"from": "2020-01-01", "to": "2020-01-31"}'', 0, 10)',
     'page must be 1 or more.');
 end $$;
+-- Precomputed columns and brand_name_counts (written by triggers on results).
+do $$
+declare
+  run jsonb := '{"run_id": "test-dash-pre", "started_at": "2020-05-01T09:00:00+05:30", "ended_at": "2020-05-01T09:10:00+05:30", "keywords": ["tz kw1"], "pins": 1, "rows": 3, "status": "done", "blinkit_requests": 1, "nominatim_requests": 0, "errors": 0, "left_out": [], "error": "", "duplicates_dropped": 0, "files_missing": false}';
+  r1 jsonb := '[{"run_id": "test-dash-pre", "keyword": "tz kw1", "pin_code": "900001", "observed_at": "2020-05-01T23:30:00Z", "slot": 1, "brand": "Tz Pre & Co", "size": "2 x 1.5 L", "selling_price_rs": 60},
+                {"run_id": "test-dash-pre", "keyword": "tz kw1", "pin_code": "900001", "observed_at": "2020-05-01T09:00:00Z", "slot": 2, "brand": "Tz Pre and Co", "size": "bogus", "selling_price_rs": 10},
+                {"run_id": "test-dash-pre", "keyword": "tz kw1", "pin_code": "900001", "observed_at": "2020-05-01T09:00:00Z", "slot": 3, "brand": "Tz Pre & Co", "size": "250 g", "selling_price_rs": 50}]';
+  r2 jsonb := '[{"run_id": "test-dash-pre", "keyword": "tz kw1", "pin_code": "900001", "observed_at": "2020-05-01T09:00:00Z", "slot": 1, "brand": "Tz Pre and Co", "size": "1 kg"}]';
+begin
+  perform public.push_run(run, r1);
+  -- 23:30 UTC is 05:00 next day in India; 2 x 1.5 L = 3000 ml; unit price 60 / 3000 * 100 = 2
+  assert (select day = date '2020-05-02' and brand_key = 'tz pre and co' and pack_qty = 3000 and pack_unit = 'ml'
+                 and unit_price = 2 from public.results where run_id = 'test-dash-pre' and slot = 1), 'trigger: insert fills columns';
+  assert (select pack_qty is null and pack_unit is null and unit_price is null from public.results
+          where run_id = 'test-dash-pre' and slot = 2), 'trigger: unparsed size leaves pack columns null';
+  update public.results set size = '500 ml', selling_price_rs = 25, brand = 'Tz Upd' where run_id = 'test-dash-pre' and slot = 2;
+  assert (select pack_qty = 500 and pack_unit = 'ml' and unit_price = 5 and brand_key = 'tz upd'
+          from public.results where run_id = 'test-dash-pre' and slot = 2), 'trigger: update refills columns';
+  assert (select n = 1 from public.brand_name_counts where k = 'tz upd'), 'counts: update moves the brand count';
+  perform public.push_run(run, r1);  -- re-push: delete then insert
+  perform public.push_run(run, r2);  -- different rows: counts for the old ones must go, those at 0 deleted
+  assert not exists (select 1 from public.brand_name_counts where k = 'tz upd'), 'counts: zero rows are deleted';
+  assert not exists (
+    (select k, brand, n from public.brand_name_counts where k like 'tz %'
+     except select brand_key, brand, count(*)::int from public.results
+            where brand is not null and brand_key <> '' and brand_key like 'tz %' group by 1, 2)
+    union all
+    (select brand_key, brand, count(*)::int from public.results
+     where brand is not null and brand_key <> '' and brand_key like 'tz %' group by 1, 2
+     except select k, brand, n from public.brand_name_counts where k like 'tz %')), 'counts: equal a fresh aggregate of results';
+end $$;
+do $$
+begin
+  assert (select relrowsecurity from pg_class where oid = 'public.brand_name_counts'::regclass), 'brand_name_counts: RLS is off';
+  assert not has_table_privilege('anon', 'public.brand_name_counts', 'select'), 'brand_name_counts: anon can read';
+  assert not has_table_privilege('authenticated', 'public.brand_name_counts', 'insert'), 'brand_name_counts: authenticated can write';
+  assert exists (select 1 from pg_policies where tablename = 'brand_name_counts' and cmd = 'SELECT'), 'brand_name_counts: no member policy';
+end $$;
 -- >>> NEW CHECKS GO ABOVE THIS LINE <<<
 
 delete from public.runs where run_id like 'test-dash-%';

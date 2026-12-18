@@ -15,10 +15,98 @@ as $$
            ' +', ' ', 'g'))
 $$;
 
--- Date predicates in base_slots stay on the raw timestamptz column so PostgreSQL can use this index
--- before the slots view parses sizes and normalises brands.
+-- Date predicates in base_slots stay on the raw timestamptz column so PostgreSQL can use this index.
 create index results_observed_at on public.results (observed_at);
-create index results_brand_key on public.results (public.brand_key(brand));
+
+-- Per-row values the metrics need, computed once at write time instead of on every query. A trigger, not generated
+-- columns: push_run inserts jsonb_populate_recordset(null::public.results, ...), which cannot fill generated columns.
+-- A value sent in the JSON is simply overwritten.
+alter table public.results
+  add column day date,
+  add column brand_key text,
+  add column pack_qty numeric,
+  add column pack_unit text,
+  add column unit_price numeric;
+
+create function public.results_derive()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+declare
+  m text[] := regexp_match(new.size, '^\s*(?:(\d+)\s*[x×]\s*)?(\d+(?:\.\d+)?)\s*(ml|l|g|kg)\s*$', 'i');
+begin
+  new.day := (new.observed_at at time zone 'Asia/Kolkata')::date;
+  new.brand_key := public.brand_key(coalesce(new.brand, ''));
+  new.pack_qty := case when m is not null
+                       then coalesce(m[1]::numeric, 1) * m[2]::numeric
+                            * case when lower(m[3]) in ('l', 'kg') then 1000 else 1 end end;
+  new.pack_unit := case lower(m[3]) when 'ml' then 'ml' when 'l' then 'ml' when 'g' then 'g' when 'kg' then 'g' end;
+  new.unit_price := case when new.selling_price_rs is not null and new.pack_qty > 0
+                         then new.selling_price_rs / new.pack_qty * 100 end;
+  return new;
+end;
+$$;
+
+create trigger results_derive before insert or update on public.results
+  for each row execute function public.results_derive();
+
+-- Fill the columns on rows that already exist (the trigger recomputes them on a no-op update).
+update public.results set run_id = run_id;
+
+-- The most frequent raw brand per brand key comes from this small table, kept in step with results by statement
+-- triggers (push_run deletes a run's rows and inserts them again). Its row level security policy is in 0006,
+-- next to is_member().
+create table public.brand_name_counts (
+  k text not null,
+  brand text not null,
+  n int not null,
+  primary key (k, brand)
+);
+alter table public.brand_name_counts enable row level security;
+revoke all on table public.brand_name_counts from anon, authenticated, public;
+grant select on table public.brand_name_counts to authenticated;
+grant select, insert, update, delete on table public.brand_name_counts to service_role;
+
+create function public.brand_name_counts_apply()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  -- A statement that touched no rows (e.g. refused by row level security for a caller) writes nothing. Each
+  -- transition table is only named inside the branch where it exists.
+  if tg_op in ('DELETE', 'UPDATE') then
+    if exists (select 1 from old_rows) then
+      update public.brand_name_counts c set n = c.n - d.n
+      from (select brand_key as k, brand, count(*)::int as n from old_rows
+            where brand is not null and brand_key <> '' group by 1, 2) d
+      where c.k = d.k and c.brand = d.brand;
+      delete from public.brand_name_counts where n <= 0;
+    end if;
+  end if;
+  if tg_op in ('INSERT', 'UPDATE') then
+    if exists (select 1 from new_rows) then
+      insert into public.brand_name_counts (k, brand, n)
+      select brand_key, brand, count(*)::int from new_rows
+      where brand is not null and brand_key <> '' group by 1, 2
+      on conflict (k, brand) do update set n = public.brand_name_counts.n + excluded.n;
+    end if;
+  end if;
+  return null;
+end;
+$$;
+
+insert into public.brand_name_counts (k, brand, n)
+select brand_key, brand, count(*)::int from public.results
+where brand is not null and brand_key <> '' group by 1, 2;
+
+create trigger results_counts_ins after insert on public.results
+  referencing new table as new_rows for each statement execute function public.brand_name_counts_apply();
+create trigger results_counts_del after delete on public.results
+  referencing old table as old_rows for each statement execute function public.brand_name_counts_apply();
+create trigger results_counts_upd after update on public.results
+  referencing old table as old_rows new table as new_rows for each statement execute function public.brand_name_counts_apply();
 
 -- 4.2: the admin's corrections for names the rule cannot join (e.g. 'be minimalist' to 'Minimalist').
 create table public.brand_aliases (
@@ -35,22 +123,8 @@ create view public.slots with (security_invoker = true) as
 with names as materialized (
   -- the most frequent raw brand per key over all slots; ties: alphabetically first
   select distinct on (k) k, brand
-  from (select public.brand_key(brand) as k, brand, count(*) as n
-        from public.results
-        where brand is not null and public.brand_key(brand) <> ''
-        group by 1, 2) c
+  from public.brand_name_counts
   order by k, n desc, brand
-), parsed0 as (
-  select r.*,
-         regexp_match(r.size, '^\s*(?:(\d+)\s*[x×]\s*)?(\d+(?:\.\d+)?)\s*(ml|l|g|kg)\s*$', 'i') as m,
-         public.brand_key(coalesce(r.brand, '')) as bk
-  from public.results r
-), parsed as (
-  select q.*,
-         case when q.m is not null
-              then coalesce(q.m[1]::numeric, 1) * q.m[2]::numeric
-                   * case when lower(q.m[3]) in ('l', 'kg') then 1000 else 1 end end as pack_qty
-  from parsed0 q
 )
 select p.run_id, p.observed_at, p.source, p.keyword, p.region, p.city, p.pin_code, p.platform, p.category, p.area,
        p.slot, p.product, p.size, p.selling_price_rs, p.mrp_rs, p.sponsored, p.in_stock, p.brand, p.matched_alias,
@@ -59,21 +133,20 @@ select p.run_id, p.observed_at, p.source, p.keyword, p.region, p.city, p.pin_cod
        p.offer_type, p.discount_rs, p.discount_pct, p.inventory_units, p.inventory_limit, p.inventory_text,
        p.currency, p.badge, p.product_state, p.ad_type, p.ad_campaign_id, p.ad_subcampaign_id, p.ad_cost_id,
        p.ad_asset_id, p.widget_type, p.widget_variation, p.product_highlights_id, p.search_result_reason,
-       (p.observed_at at time zone 'Asia/Kolkata')::date as day,
-       p.bk as brand_key,
-       case when p.bk = '' then '(no brand)'
+       p.day,
+       p.brand_key,
+       case when p.brand_key = '' then '(no brand)'
             else coalesce(a.brand, n.brand) end as brand_display,
        coalesce(p.sponsored, false) as is_paid,
        coalesce(btrim(p.offer), '') <> '' as has_offer,
        case when p.mrp_rs > 0 and p.selling_price_rs is not null
             then (p.mrp_rs - p.selling_price_rs) / p.mrp_rs end as discount_pct_calc,
        p.pack_qty,
-       case lower(p.m[3]) when 'ml' then 'ml' when 'l' then 'ml' when 'g' then 'g' when 'kg' then 'g' end as pack_unit,
-       case when p.selling_price_rs is not null and p.pack_qty > 0
-            then p.selling_price_rs / p.pack_qty * 100 end as unit_price
-from parsed p
-left join public.brand_aliases a on a.alias_key = p.bk
-left join names n on n.k = p.bk;
+       p.pack_unit,
+       p.unit_price
+from public.results p
+left join public.brand_aliases a on a.alias_key = p.brand_key
+left join names n on n.k = p.brand_key;
 
 -- 4.4: the filter list for one key: missing or null is empty (= all); anything but a list of text is an error.
 create function public.f_list(f jsonb, k text)
