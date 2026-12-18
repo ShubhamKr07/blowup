@@ -25,6 +25,7 @@ Out of scope (later parts or not planned): prospect editing and scoring (parts 3
 | Price | Compared per 100 ml or per 100 g, from the parsed pack size |
 | Hosting | GitHub Pages (the repo `ShubhamKr07/blowup` is public; the data is not) |
 | Build | All at once: one plan, one release |
+| Mixed keyword sets | Keyword-balanced shares, like-for-like changes with a coverage label, latest-reading trends (4.4a); runs record their rotation cycle and the date menu offers "This cycle vs last cycle" |
 
 ## 3. Architecture
 
@@ -47,6 +48,7 @@ GitHub Pages: dashboard/ (static HTML + JS) --supabase-js, logged-in user--> met
 - **Slot**: one `results` row, `(run_id, pin_code, keyword, slot)`, slot 1 to top N (10 today).
 - **Search**: one `(run_id, pin_code, keyword)` with at least one slot. A search that returned nothing has no rows and is not counted (section 1, out of scope).
 - **Top N**: new column `runs.top_n int` records the top N each run used (the 5 runs already pushed are set to 10, the value they used). The sweep writes it: `run_row` in `scrape/scheduled_sweep.py` adds the config's `top_n`, and `push_run`'s `on conflict` update list gains `top_n = excluded.top_n` (the insert already takes every run field). Every metric keeps only slots with `slot <= N`, where N = the smallest `top_n` among the runs in the filtered slots, so shares stay comparable if the setting changes later. `m_kpis` returns N and the header says "top N". A run with `top_n` null (none expected) counts as 10.
+- **Cycle**: new column `runs.cycle int`, the number of the keyword rotation pass the run belongs to (owner decision 2026-12-18, option 6b light). The sweep already rotates through the active keywords in a fixed order (category rank, then keyword A to Z) with a cursor that wraps; it now also keeps a counter `cycle` in `state.json` that goes up by 1 each time the cursor wraps past the end of the list, and every run record carries the cycle it started in (`run_row` sends it; `push_run`'s `on conflict` list gains `cycle = excluded.cycle`). The 5 runs already pushed get cycle 0. A run cut short does not change this: its skipped keywords come round in the next cycle, as today.
 - **Day**: the India date of the slot, `(observed_at at time zone 'Asia/Kolkata')::date`. All date filters and trend periods use it.
 
 ### 4.2 Brands
@@ -76,12 +78,24 @@ Every metric function takes one argument `f jsonb`:
 |---|---|---|
 | `from`, `to` | `YYYY-MM-DD` | India dates, inclusive; required |
 | `regions`, `pins`, `categories`, `keywords`, `merchant_types` | text arrays | empty or missing = all |
+| `cycle` | integer | optional; when present, the current period is the runs of that cycle and the previous period is the runs of cycle − 1, and `from`/`to` are not required (they are ignored) |
 
-`public.filtered_slots(f jsonb) returns setof public.slots` applies them. A malformed `f` (missing dates, `from` after `to`, range over 366 days) raises an error with a plain message.
+`public.filtered_slots(f jsonb) returns setof public.slots` applies them. A malformed `f` (missing dates without `cycle`, `from` after `to`, range over 366 days, a `cycle` that is not a whole number) raises an error with a plain message.
 
 The **highlighted brand** is not a filter: it never enters a denominator. The page colours it and greys the rest. Only `m_sos_trend` takes brands, to choose which lines to return.
 
-**Previous period**: the same number of days immediately before `from`. KPI functions return both periods.
+**Previous period**: the same number of days immediately before `from` (or cycle − 1 when `cycle` is given). KPI functions return both periods.
+
+### 4.4a Mixed keyword sets (owner decision 2026-12-18)
+
+The sweep searches about 4 keywords a day, so a pass over all active keywords takes about 18 days, and two date ranges usually cover different keywords. Without care, a pooled number moves just because a different mix of keywords was searched. Four rules handle it:
+
+1. **Keyword-balanced shares.** A share whose denominator is "all slots" is computed per keyword first, then averaged over the keywords in the filtered slots, each keyword counting once: share = mean over keywords k of (numerator slots in k ÷ all slots in k). Weighted SoS likewise: mean over k of (Σ 1/slot over the brand's slots in k ÷ Σ 1/slot over all slots in k). Applies to SoS, organic SoS, paid SoS, weighted SoS (all `m_sos_*`), and the KPI tiles paid share of top N and express share. Organic + paid still add up to SoS, and all brands' SoS still add up to 100%, so `Other` stays exact. Per-keyword metrics (ad pressure by keyword, pack size), brand-internal ratios (ad dependence, ad intensity, promotion mix, a brand's express share, discount) and share of paid slots stay as defined in 4.5; price index is already weighted per keyword.
+2. **Like-for-like changes.** A change against the previous period is computed only on the **matched pairs**: keyword × PIN pairs with at least one search in both periods. Both sides of the change use those pairs (and rule 1); the headline value itself uses every slot of the current period. If there are no matched pairs, the change is empty and the tile says "no overlap with the previous period". Count tiles (searches, slots, brands seen) show no change at all, because the rotation, not the market, drives them.
+3. **Coverage label.** Every change shows its basis: "vs previous 7 days, on 9 of 28 keywords (180 of 560 keyword × PIN pairs)". `m_kpis` returns matched and current keyword and pair counts.
+4. **Trend = latest reading per keyword.** Each point of `m_sos_trend` (day or ISO week end, as in 4.5) uses, for every keyword × PIN pair, its latest search in the window of R days ending on that point, then rule 1. R = the length in days (first run day to last run day, inclusive) of the latest completed cycle; 18 until a cycle has completed. Points therefore look back up to R − 1 days before `from`. Each point also returns how many keywords it covers.
+
+With one keyword filtered, every rule gives the same result as the plain definition.
 
 ### 4.5 Metric functions
 
@@ -89,10 +103,10 @@ Ratios are returned as numbers between 0 and 1 (the page formats them). Every fu
 
 | Function | Returns (one row per …) | Definition |
 |---|---|---|
-| `m_kpis(f)` | one row: current and previous period | searches; slots; distinct brands; paid share of top N; express share (all slots) |
-| `m_sos_by_brand(f)` | brand | `slots`, `organic_slots`, `paid_slots`; **SoS** = brand slots ÷ all slots; organic SoS and paid SoS on the same denominator (they add up to SoS); **weighted SoS** = Σ 1/slot over the brand's slots ÷ Σ 1/slot over all slots |
-| `m_sos_by_region(f)` | brand × region, or brand × PIN when exactly one region is filtered | SoS within that region or PIN |
-| `m_sos_trend(f, brands text[])` | period × brand | SoS per India day when the range is 31 days or less, else per ISO week (Monday start); brands = the given list (the page sends the top 5 plus the highlighted brand) |
+| `m_kpis(f)` | one row | current period: searches; slots; distinct brands; top N (4.1); paid share of top N and express share (keyword-balanced, 4.4a rule 1). Changes: paid share and express share, like for like (rule 2), with matched/current keyword and pair counts (rule 3) |
+| `m_sos_by_brand(f)` | brand | `slots`, `organic_slots`, `paid_slots`; **SoS** = brand slots ÷ all slots; organic SoS and paid SoS on the same denominator (they add up to SoS); **weighted SoS** = Σ 1/slot over the brand's slots ÷ Σ 1/slot over all slots; all four keyword-balanced (4.4a rule 1); the slot counts are plain totals |
+| `m_sos_by_region(f)` | brand × region, or brand × PIN when exactly one region is filtered | SoS within that region or PIN, keyword-balanced within the cell (4.4a rule 1) |
+| `m_sos_trend(f, brands text[])` | period × brand | SoS per India day when the range is 31 days or less, else per ISO week (Monday start, point at the week's end), each point from the latest reading per keyword × PIN in the R days ending there (4.4a rule 4), plus the keywords covered; brands = the given list (the page sends the top 5 plus the highlighted brand); with `cycle` given, the points are the days of that cycle |
 | `m_ad_pressure_by_keyword(f)` | keyword (with its category) | searches; **paid share of top N** = paid slots ÷ slots; **paid #1 rate** = searches whose slot 1 is paid ÷ searches |
 | `m_paid_by_brand(f)` | brand | paid slots; **share of paid slots** = brand paid slots ÷ all paid slots; **ad dependence** = brand paid slots ÷ brand slots |
 | `m_brand_ad_intensity_by_region(f)` | brand × region | **ad intensity** = brand paid slots ÷ brand slots in that region; share of paid slots in that region |
@@ -140,8 +154,8 @@ Brand rows are ordered by slots, descending; the page shows the top 12 and folds
 ### 5.1 Frame
 
 - Login screen (email, "Send link"); after login, the tabs below. Admin tab only for admins (row level security enforces it regardless).
-- **One filter row** above every tab: date range (presets 7, 30, 90 days, All; custom from–to), region, PIN, category, keyword, store type, highlight brand. Filters live in the URL query string, so a copied link opens the same view.
-- Header: "Data as of <latest push, India time>" and the period comparison wording ("vs previous 7 days").
+- **One filter row** above every tab: date range (presets 7, 30, 90 days, All, and **This cycle vs last cycle**; custom from–to), region, PIN, category, keyword, store type, highlight brand. The cycle preset sends `cycle` = the latest cycle (usually still in progress), so it compares the keywords searched so far in this pass with the same keywords last pass. Category is a first-class filter (owner asked, 2026-12-18): it narrows every tab, and with one category picked the keyword menu lists only that category's keywords. Filters live in the URL query string, so a copied link opens the same view.
+- Header: "Data as of <latest push, India time>", the period comparison wording ("vs previous 7 days" or "cycle 12 vs cycle 11") and its coverage (4.4a rule 3).
 - All dates and times in India time.
 
 ### 5.2 Tabs and charts
@@ -198,6 +212,7 @@ Brand rows are ordered by slots, descending; the page shows the top 12 and folds
 
 1. `supabase/tests/dashboard_checks.sql`, rerunnable like part 1's checks: inserts a small fixture run under a test run ID (two PINs, two keywords, known brands, paid flags, offers, sizes, stores), asserts every metric function's output against hand-computed values (including weighted SoS, paid #1 rate, price index, most common pack size with a tie, promotion mix, store reach, the day/week trend switch, brand aliasing), then deletes the fixture. Run in a throwaway local Postgres 18 during the build and once live.
 2. Access checks (local Postgres with Supabase-like roles, then live): a member reads; a non-member and `anon` read nothing from every table and function; a viewer's insert on `pins` is refused; an admin's succeeds; removing the last admin is refused; `push_run` still works for the service role and nobody else; every table in `public` has row level security on (`pg_class.relrowsecurity` true for all of them, checked by query, so a table added later without it fails the check); the hook function returns `{}` for a team email and the 403 error for any other, and only `supabase_auth_admin` can execute it.
+2b. Mixed keyword sets (4.4a): a fixture with keyword A in both periods and keyword B only in the current period gives a change computed on A alone and the coverage counts 1 of 2 keywords; a brand strong in B gets SoS = mean of its per-keyword shares, not the pooled ratio; brand SoS values add up to 1; a trend point picks the latest search per keyword × PIN inside R days; R falls back to 18 with no completed cycle; `cycle` in `f` selects cycle and cycle − 1; the sweep selftest checks the cycle counter goes up exactly when the cursor wraps and `run_row` carries it.
 2a. Top N: a fixture run with `top_n` 5 next to one with 10 makes every metric count slots 1-5 only for that range; `push_run` stores `top_n` and updates it on a re-push; the sweep selftest checks `run_row` carries `top_n`.
 3. Filter validation: malformed `f` gives the plain errors in 4.4.
 4. Page: opened in a browser against the live project with the owner's login; each tab renders without console errors at desktop and phone widths; a screenshot of each tab is checked by eye for label collisions; the palette passes the validator.
