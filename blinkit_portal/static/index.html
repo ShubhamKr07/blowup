@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blinkit sweep</title>
+<style>
+:root{
+  --bg:#eceff0; --panel:#ffffff; --ink:#1c2827; --muted:#53605e; --line:#d0d6d6; --line2:#e4e8e8;
+  --accent:#0c5a48; --accent-ink:#ffffff; --accent-soft:#dcefe8;
+  --ok:#0c5a48; --ok-bg:#dcefe8;
+  --warn:#6e4300; --warn-bg:#fbefd0; --warn-line:#d9b45b;
+  --bad:#8f1b1b; --bad-bg:#fbe3df; --bad-line:#d88a82; --bad-btn:#9b1c1c;
+  --info:#34465a; --info-bg:#e5eaef;
+  --r:6px; --font:system-ui,-apple-system,"Segoe UI",sans-serif;
+}
+*,*::before,*::after{box-sizing:border-box}
+html{background:var(--bg)}
+body{margin:0;font:14px/1.5 var(--font);color:var(--ink);background:var(--bg);font-variant-numeric:tabular-nums;scrollbar-color:#aeb7b7 transparent}
+::selection{background:#bfe0d4;color:#0b2a22}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+svg.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+button{font:inherit;color:inherit}
+h1,h2,h3,p{margin:0}
+.wrap{max-width:1120px;margin:0 auto;padding:0 24px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+/* header */
+header.top{background:var(--panel);border-bottom:1px solid var(--line)}
+header.top .wrap{display:flex;align-items:flex-end;gap:32px;padding-top:18px}
+.brand{padding-bottom:12px}
+.brand h1{font-size:20px;line-height:1.2;font-weight:650;letter-spacing:-.01em}
+.brand p{color:var(--muted);font-size:13px}
+nav[role=tablist]{display:flex;gap:4px;margin-left:12px}
+[role=tab]{background:none;border:0;border-bottom:3px solid transparent;padding:12px 14px 9px;cursor:pointer;font-weight:550;color:var(--muted)}
+[role=tab]:hover{color:var(--ink)}
+[role=tab][aria-selected=true]{color:var(--ink);border-bottom-color:var(--accent)}
+.clock{margin-left:auto;padding-bottom:12px;color:var(--muted);font-size:13px}
+
+[hidden]{display:none!important}
+main.wrap{padding-top:24px;padding-bottom:120px}
+section.block{margin-top:28px}
+section.block>h2{font-size:17px;font-weight:650;margin-bottom:10px;display:flex;align-items:baseline;gap:10px}
+section.block>h2 small{font-weight:400;color:var(--muted);font-size:13px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px}
+
+/* buttons */
+.btn{display:inline-flex;align-items:center;gap:7px;border:1px solid #9aa5a2;background:#fff;border-radius:var(--r);padding:7px 13px;cursor:pointer;font-weight:550;min-height:34px;transition:background .15s,border-color .15s}
+.btn:hover{background:#f1f4f3;border-color:#6f7d7a}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.btn.primary:hover{background:#094636}
+.btn.danger{background:var(--bad-btn);border-color:var(--bad-btn);color:#fff}
+.btn.danger:hover{background:#7d1515}
+.btn.quiet{border-color:transparent;background:transparent;color:var(--accent);padding:5px 8px;min-height:30px}
+.btn.quiet:hover{background:var(--accent-soft)}
+.btn.sm{padding:4px 10px;min-height:30px;font-size:13px}
+.btn[disabled]{background:#e8ebeb;border-color:#cbd1d1;color:#6b7472;cursor:not-allowed}
+.btn.busy{opacity:.75;pointer-events:none}
+.reason{font-size:13px;color:var(--muted);display:flex;gap:6px;align-items:flex-start;max-width:36ch}
+.fb{font-size:13px;color:var(--muted);display:inline-flex;align-items:center;gap:6px;min-height:20px}
+.fb.ok{color:var(--ok)} .fb.bad{color:var(--bad)}
+
+/* banner */
+.banner{display:flex;gap:14px;align-items:center;background:var(--bad-bg);border:1.5px solid var(--bad-line);color:#5e0f0f;border-radius:8px;padding:12px 16px;margin-bottom:14px}
+.banner[hidden]{display:none}
+.banner .i{width:22px;height:22px;color:var(--bad)}
+.banner .msg{flex:1}
+.banner .msg strong{display:block;font-size:15px}
+.banner .msg span{font-size:13px}
+.banner.done{background:var(--ok-bg);border-color:#8cc3b0;color:#083d30}
+.banner.done .i{color:var(--ok)}
+
+/* status strip */
+.strip{display:grid;grid-template-columns:minmax(380px,1.5fr) minmax(300px,1fr)}
+.strip>div{padding:18px 20px}
+.strip>div+div{border-left:1px solid var(--line2)}
+.lbl{font-size:12px;font-weight:600;letter-spacing:.02em;color:var(--muted);text-transform:uppercase}
+.swrow{display:flex;gap:14px;align-items:flex-start;margin-top:8px}
+.switch{flex:none;position:relative;width:60px;height:34px;border-radius:17px;border:2px solid #6c7a77;background:#dfe4e4;cursor:pointer;padding:0;transition:background .2s,border-color .2s}
+.switch::after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;border:2px solid #6c7a77;transition:transform .2s}
+.switch[aria-checked=true]{background:var(--accent);border-color:var(--accent)}
+.switch[aria-checked=true]::after{transform:translateX(26px);border-color:#fff}
+.switch[aria-checked=true] .t.on{display:block}
+.switch[aria-checked=true] .t.off{display:none}
+.state{font-size:19px;font-weight:650;line-height:1.25;letter-spacing:-.005em}
+.state-sub{color:var(--muted);font-size:13px;margin-top:2px}
+.state-ic{display:inline-flex;vertical-align:-3px;margin-right:6px}
+.actions{margin-top:14px;display:flex;flex-direction:column;gap:10px;align-items:flex-start}
+.confirm{margin-top:12px;border:1px solid #9aa5a2;background:#f7f8f4;border-radius:var(--r);padding:12px 14px;width:100%}
+.confirm[hidden]{display:none}
+.confirm p{margin-bottom:10px}
+.confirm .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.confirm.stop{border-color:var(--bad-line);background:#fdf1ef}
+
+/* meter */
+.meter-num{font-size:26px;font-weight:650;margin-top:6px;line-height:1.2}
+.meter-num span{font-size:14px;font-weight:450;color:var(--muted)}
+.bar{height:12px;background:#dfe4e4;border-radius:6px;margin-top:10px;position:relative;overflow:hidden}
+.bar>i{position:absolute;left:0;top:0;bottom:0;background:var(--accent);border-radius:6px 0 0 6px;transition:width .3s}
+.bar>i.full{background:var(--bad-btn);border-radius:6px}
+.bar>b{position:absolute;top:0;bottom:0;background:#a9d3c5;transition:left .3s,width .3s}
+.meter-note{font-size:13px;color:var(--muted);margin-top:8px}
+.prog{margin-top:12px}
+.prog[hidden]{display:none}
+.prog .bar{height:8px;margin-top:6px}
+.prog .bar>i{background:#146f58}
+.prog p{font-size:13px}
+
+
+/* badges */
+.badge{display:inline-flex;align-items:center;gap:6px;padding:2px 9px 2px 7px;border-radius:12px;font-size:13px;font-weight:600;white-space:nowrap}
+.badge .i{width:14px;height:14px}
+.b-ok{background:var(--ok-bg);color:var(--ok)}
+.b-warn{background:var(--warn-bg);color:var(--warn)}
+.b-bad{background:var(--bad-bg);color:var(--bad)}
+.b-info{background:var(--info-bg);color:var(--info)}
+
+/* runs */
+.day{padding:9px 16px;background:#f4f6f6;border-bottom:1px solid var(--line2);display:flex;align-items:center;gap:10px;font-size:13px;color:var(--muted);cursor:pointer;list-style:none}
+.day::-webkit-details-marker{display:none}
+.day:hover{background:#edf1f1}
+.day .i{transition:transform .15s;transform:rotate(-90deg)}
+details.dayg[open]>.day .i{transform:none}
+details.dayg:not([open])>.day{border-bottom:0}
+details.dayg{border-top:1px solid var(--line2)}
+details.dayg:first-child{border-top:0}
+details.dayg:first-child>.day{border-radius:8px 8px 0 0}
+details.dayg:last-child:not([open])>.day{border-radius:0 0 8px 8px}
+.day span{margin-left:auto}
+.day strong{color:var(--ink);font-size:13px}
+.run{border-bottom:1px solid var(--line2)}
+.run:last-child{border-bottom:0}
+.run .line{display:grid;grid-template-columns:76px minmax(150px,1fr) 214px 190px 34px;gap:12px;align-items:center;padding:10px 16px}
+.run .tm{font-weight:600}
+.run .what small{display:block;color:var(--muted);font-size:13px}
+.run .acts{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.xp{background:none;border:0;cursor:pointer;width:30px;height:30px;border-radius:var(--r);display:grid;place-items:center;color:var(--muted)}
+.xp:hover{background:var(--line2);color:var(--ink)}
+.xp .i{transition:transform .15s}
+.xp[aria-expanded=true] .i{transform:rotate(180deg)}
+.detail{padding:4px 16px 16px 104px}
+.detail[hidden]{display:none}
+.detail dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 24px;margin:0 0 8px}
+.detail dt{font-size:12px;color:var(--muted)}
+.detail dd{margin:0;font-weight:600}
+.detail .note{font-size:13px;color:var(--muted);max-width:75ch}
+.detail .rid{font-size:12px;color:var(--muted);margin-top:6px}
+.runfb{grid-column:3/5;font-size:13px}
+
+/* settings */
+.set-row{display:grid;grid-template-columns:minmax(260px,1fr) minmax(240px,1.2fr);gap:24px;padding:14px 20px;border-bottom:1px solid var(--line2);align-items:start}
+.set-row:last-child{border-bottom:0}
+.set-row label.t,.set-row .t{font-weight:600;display:block}
+.set-row .help{color:var(--muted);font-size:13px;margin-top:2px;max-width:48ch}
+.num{display:flex;align-items:center;gap:8px}
+input[type=number],input[type=text],input[type=search],input[type=time],select{font:inherit;border:1px solid #8c9996;border-radius:var(--r);padding:6px 9px;background:#fff;min-height:34px;color:var(--ink)}
+input[type=number]{width:84px}
+input:hover,select:hover{border-color:#5d6b68}
+input::placeholder{color:#5f6b69}
+.unit{color:var(--muted)}
+.chips{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.chip{display:inline-flex;align-items:center;gap:2px;background:#eef1ee;border:1px solid #b6c0bd;border-radius:16px;padding:2px 4px 2px 12px;font-weight:600}
+.chip input.ct{font:inherit;font-weight:600;border:0;background:transparent;min-height:28px;padding:0 2px;width:auto}
+.chip button{background:none;border:0;cursor:pointer;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;color:var(--muted)}
+.chip button:hover{background:#d9dfdc;color:var(--ink)}
+.addtime{display:flex;gap:6px;align-items:center;margin-top:10px}
+details.pick{border-bottom:1px solid var(--line2)}
+details.pick:last-child{border-bottom:0}
+details.pick>summary{list-style:none;display:flex;align-items:center;gap:12px;padding:14px 20px;cursor:pointer}
+details.pick>summary::-webkit-details-marker{display:none}
+details.pick>summary:hover{background:#f6f8f8}
+details.pick>summary .i{transition:transform .15s;margin-left:auto;color:var(--muted)}
+details.pick[open]>summary .i{transform:rotate(180deg)}
+details.pick .sum-t{font-weight:600}
+details.pick .sum-s{color:var(--muted);font-size:13px}
+.pickbody{padding:0 20px 18px}
+.picktools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+.picktools input{min-width:240px}
+.grp{margin-top:12px}
+.grp-h{display:flex;gap:8px;align-items:center;font-weight:600;padding:5px 0;border-bottom:1px solid var(--line2)}
+.grp-h .c{color:var(--muted);font-weight:400;font-size:13px}
+.grp-items{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:2px 16px;padding-top:6px}
+.grp-items label,.grp-h label{display:flex;gap:8px;align-items:center;padding:3px 0;cursor:pointer}
+.grp-items label small{color:var(--muted)}
+input[type=checkbox]{width:16px;height:16px;accent-color:var(--accent);flex:none}
+.plan{margin:14px 20px 16px;padding:10px 14px;border-radius:var(--r);background:var(--info-bg);color:var(--info);display:flex;gap:10px;align-items:flex-start}
+.plan.warn{background:var(--warn-bg);color:var(--warn);border:1px solid var(--warn-line)}
+.plan.bad{background:var(--bad-bg);color:var(--bad);border:1px solid var(--bad-line)}
+.plan strong{font-weight:650}
+
+.savebar{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);width:min(1072px,calc(100% - 48px));background:#fff;border:1.5px solid var(--accent);border-radius:10px;box-shadow:0 6px 24px rgba(28,40,39,.18),0 1px 3px rgba(28,40,39,.2);padding:12px 16px;display:flex;gap:14px;align-items:center;z-index:20}
+.savebar[hidden]{display:none}
+.savebar .msg{flex:1}
+.savebar .msg strong{display:block}
+.savebar .msg span{font-size:13px;color:var(--muted)}
+
+/* quick check */
+.qc-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px 24px;padding:20px}
+.qc-grid .full{grid-column:1/-1}
+.field label,.field .t{display:block;font-weight:600;margin-bottom:4px}
+.field select,.field input{width:100%}
+.field .help{font-size:13px;color:var(--muted);margin-top:3px}
+.not-sent{display:inline-flex;gap:6px;align-items:center;padding:2px 10px 2px 8px;border-radius:12px;background:var(--info-bg);color:var(--info);font-weight:600;font-size:13px;border:1px solid #b3c0cc}
+details.adv summary{cursor:pointer;color:var(--accent);font-weight:600;padding:4px 0}
+.latlon{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:8px}
+.results{margin-top:20px}
+.results[hidden]{display:none}
+.res-sum{padding:16px 20px;border-bottom:1px solid var(--line2)}
+.res-sum h3{font-size:16px}
+.res-sum p{color:var(--muted);margin-top:2px}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:8px 20px;border-bottom:1px solid var(--line2)}
+th{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.02em;font-weight:600}
+th button{background:none;border:0;font:inherit;text-transform:inherit;letter-spacing:inherit;color:var(--ink);cursor:pointer;display:inline-flex;gap:4px;align-items:center;padding:2px 4px;margin:-2px -4px;border-radius:4px}
+td.n,th.n{text-align:right}
+.tech{padding:12px 20px}
+.tech summary{cursor:pointer;color:var(--accent);font-weight:600}
+.tech pre{background:#f1f4f4;border:1px solid var(--line2);border-radius:var(--r);padding:10px 12px;font:12.5px/1.5 ui-monospace,Menlo,monospace;overflow:auto;margin:8px 0 0}
+
+@media (max-width:1180px){
+  .strip{grid-template-columns:1fr}
+  .strip>div+div{border-left:0;border-top:1px solid var(--line2)}
+  .run .line{grid-template-columns:76px minmax(120px,1fr) 200px 170px 34px}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<defs>
+<symbol id="i-check" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="m5.3 8.2 1.9 1.9 3.5-3.9"/></symbol>
+<symbol id="i-alert" viewBox="0 0 16 16"><path d="M8 2 1.8 13h12.4z"/><path d="M8 6.5v3M8 11.4v.1"/></symbol>
+<symbol id="i-stop" viewBox="0 0 16 16"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></symbol>
+<symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.3 1.5"/></symbol>
+<symbol id="i-retry" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.6-3.7"/><path d="M13 2.5v3h-3"/></symbol>
+<symbol id="i-down" viewBox="0 0 16 16"><path d="M8 2.5v8M4.8 7.6 8 10.8l3.2-3.2M3 13.5h10"/></symbol>
+<symbol id="i-chev" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></symbol>
+<symbol id="i-play" viewBox="0 0 16 16"><path d="M5 3.2v9.6L12.5 8z"/></symbol>
+<symbol id="i-pause" viewBox="0 0 16 16"><path d="M5.5 3.5v9M10.5 3.5v9"/></symbol>
+<symbol id="i-x" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></symbol>
+<symbol id="i-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.9v.1"/></symbol>
+<symbol id="i-doc" viewBox="0 0 16 16"><path d="M4 1.8h5.2L12.5 5v9.2H4z"/><path d="m6 8.5 4 4M10 8.5l-4 4"/></symbol>
+<symbol id="i-off" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5v4"/></symbol>
+<symbol id="i-run" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.3 1.5"/></symbol>
+</defs>
+</svg>
+<div id="live" class="sr" role="status" aria-live="polite"></div>
+
+<header class="top">
+  <div class="wrap">
+    <div class="brand"><h1>Blinkit sweep</h1><p>Automatic price and listing checks across PINs</p></div>
+    <nav role="tablist" aria-label="Sections">
+      <button role="tab" id="tab-sweep" aria-selected="true" aria-controls="pg-sweep">Automatic sweep</button>
+      <button role="tab" id="tab-qc" aria-selected="false" aria-controls="pg-qc" tabindex="-1">Quick check</button>
+    </nav>
+    <div class="clock">All times are IST.</div>
+  </div>
+</header>
+
+<main class="wrap">
+<div id="pg-sweep" role="tabpanel" aria-labelledby="tab-sweep">
+
+  <div class="banner" id="banner" hidden role="alert">
+    <svg class="i" id="banIcon"><use href="#i-alert"/></svg>
+    <div class="msg"><strong id="banT"></strong><span id="banS"></span></div>
+    <button class="btn danger" id="banBtn"></button>
+  </div>
+
+  <section class="panel strip" aria-label="Sweep status">
+    <div>
+      <div class="lbl">Automatic sweep</div>
+      <div class="swrow">
+        <button class="switch" id="sw" role="switch" aria-checked="true" aria-labelledby="stateT"></button>
+        <div>
+          <div class="state" id="stateT"></div>
+          <div class="state-sub" id="stateS"></div>
+        </div>
+      </div>
+      <div class="prog" id="prog" hidden>
+        <p id="progT"></p>
+        <p id="progLeft" style="font-weight:600;margin-top:2px"></p>
+        <div class="bar" role="progressbar" aria-label="Sweep progress" id="progBar" aria-valuemin="0" aria-valuemax="100"><i id="progFill" style="width:0"></i></div>
+      </div>
+      <div class="actions">
+        <div style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap">
+          <button class="btn" id="startBtn"><svg class="i"><use href="#i-play"/></svg>Start sweep now</button>
+          <button class="btn danger" id="stopBtn" hidden><svg class="i"><use href="#i-stop"/></svg>Stop sweep</button>
+          <button class="btn primary" id="resumeBtn" hidden><svg class="i"><use href="#i-play"/></svg>Resume sweep</button>
+          <span class="reason" id="startWhy" hidden></span>
+          <span class="fb" id="actFb"></span>
+        </div>
+      </div>
+      <div class="confirm" id="startConf" hidden>
+        <p id="startConfT"></p>
+        <div class="row"><button class="btn primary" id="startGo">Start sweep</button><button class="btn" id="startNo">Cancel</button></div>
+      </div>
+      <div class="confirm stop" id="stopConf" hidden>
+        <p id="stopConfT"></p>
+        <div class="row"><button class="btn danger" id="stopGo">Stop sweep</button><button class="btn" id="stopNo">Keep running</button></div>
+      </div>
+    </div>
+    <div>
+      <div class="lbl">Blinkit requests today</div>
+      <div class="meter-num"><span id="mUsed" style="font-size:26px;font-weight:650;color:inherit"></span> <span id="mOf"></span></div>
+      <div class="bar" role="meter" id="mBar" aria-label="Blinkit requests used today" aria-valuemin="0"><i id="mFill"></i><b id="mPlan" hidden></b></div>
+      <div class="meter-note" id="mNote"></div>
+    </div>
+  </section>
+
+  <section class="block" aria-labelledby="h-runs">
+    <h2 id="h-runs">Runs <small>Newest first. Times in IST.</small></h2>
+    <div class="panel" id="runs"></div>
+  </section>
+
+  <section class="block" aria-labelledby="h-set">
+    <h2 id="h-set">Settings <small>Changes apply from the next run once saved.</small></h2>
+    <div class="panel">
+      <div class="set-row">
+        <div><label class="t" for="s-kw">Search terms per run</label><p class="help">Each run takes this many terms from the ones switched on below, in rotation.</p></div>
+        <div class="num"><input type="number" id="s-kw" min="1" max="10"><span class="unit">terms</span></div>
+      </div>
+      <div class="set-row">
+        <div><label class="t" for="s-top">Products recorded per search</label><p class="help">The first products Blinkit lists for each term at each PIN.</p></div>
+        <div class="num"><input type="number" id="s-top" min="1" max="50"><span class="unit">products</span></div>
+      </div>
+      <div class="set-row">
+        <div><label class="t" for="s-spread">Start each run up to</label><p class="help">A random delay after the set time, so runs do not look scheduled. About 1 run in 7 is also skipped at random for the same reason.</p></div>
+        <div class="num"><input type="number" id="s-spread" min="0" max="180"><span class="unit">minutes late</span></div>
+      </div>
+      <div class="set-row">
+        <div><label class="t" for="s-cap">Stop for the day after</label><p class="help">A hard daily limit. Once reached, nothing runs until tomorrow, including Start sweep now.</p></div>
+        <div class="num"><input type="number" id="s-cap" min="1" max="500"><span class="unit">Blinkit requests</span></div>
+      </div>
+      <div class="set-row">
+        <div><span class="t" id="rt-l">Run times (IST)</span><p class="help">One run starts at each time, every day.</p></div>
+        <div>
+          <div class="chips" id="times" role="list" aria-labelledby="rt-l"></div>
+          <div class="addtime"><label class="sr" for="newTime">New run time</label><input type="time" id="newTime" value="21:00"><button class="btn sm" id="addTime">Add run time</button></div>
+        </div>
+      </div>
+      <div class="plan" id="plan"></div>
+      <details class="pick" id="pk-kw"><summary><span class="sum-t" id="kwSum"></span><span class="sum-s">Choose which search terms the sweep rotates through</span><svg class="i"><use href="#i-chev"/></svg></summary><div class="pickbody" id="kwBody"></div></details>
+      <details class="pick" id="pk-pin"><summary><span class="sum-t" id="pinSum"></span><span class="sum-s">Choose which PINs each run visits</span><svg class="i"><use href="#i-chev"/></svg></summary><div class="pickbody" id="pinBody"></div></details>
+    </div>
+  </section>
+</div>
+
+<div id="pg-qc" role="tabpanel" aria-labelledby="tab-qc" hidden>
+  <section class="block" style="margin-top:6px">
+    <h2>Quick check <span class="not-sent"><svg class="i"><use href="#i-info"/></svg>Not sent to the dashboard</span></h2>
+    <p style="color:var(--muted);margin-bottom:12px;max-width:70ch">Look up one search term at one PIN to see what Blinkit shows right now. Results stay on this screen. It sends one request to Blinkit per results page and does not count toward today's limit.</p>
+    <div class="panel">
+      <div class="qc-grid">
+        <div class="field"><label for="qKw">Search term</label><input type="text" id="qKw" list="kwList" autocomplete="off"><datalist id="kwList"></datalist><p class="help">Pick from the list or type any term.</p></div>
+        <div class="field"><label for="qPin">PIN</label><select id="qPin"></select><p class="help" id="qPinHelp"></p></div>
+        <div class="field full" id="qOther" hidden><label for="qPinFree">PIN (6 digits)</label><input type="text" id="qPinFree" inputmode="numeric" maxlength="6" placeholder="e.g. 560001" style="max-width:200px"><p class="help" id="qFreeErr" style="color:var(--bad)"></p></div>
+        <div class="field"><label for="qPages">Results pages (1-5)</label><input type="number" id="qPages" min="1" max="5" value="1" style="max-width:120px"><p class="help">More pages take longer.</p></div>
+        <div class="full"><details class="adv"><summary>Advanced: set the location by latitude and longitude</summary>
+          <div class="latlon"><div class="field"><label for="qLat">Latitude</label><input type="text" id="qLat" placeholder="Looked up from the PIN"></div><div class="field"><label for="qLon">Longitude</label><input type="text" id="qLon" placeholder="Looked up from the PIN"></div></div>
+          <p class="help" style="font-size:13px;color:var(--muted);margin-top:4px">Leave both empty to use the centre of the PIN.</p></details></div>
+        <div class="full" style="display:flex;gap:12px;align-items:center"><button class="btn primary" id="qGo"><svg class="i"><use href="#i-play"/></svg>Run quick check</button><button class="btn" id="qCancel" hidden>Cancel check</button><span class="fb" id="qFb"></span></div>
+      </div>
+    </div>
+    <div class="panel results" id="qRes" hidden>
+      <div class="res-sum"><h3 id="qResT"></h3><p id="qResS"></p></div>
+      <table><thead><tr><th scope="col">#</th><th scope="col">Product</th><th scope="col">Brand</th><th scope="col" class="n" aria-sort="none" id="thPrice"><button id="sortPrice">Price<svg class="i"><use href="#i-chev"/></svg></button></th></tr></thead><tbody id="qRows"></tbody></table>
+      <div class="tech"><details><summary>Technical details</summary><pre id="qTech"></pre></details></div>
+    </div>
+  </section>
+</div>
+</main>
+
+<div class="savebar" id="savebar" hidden>
+  <div class="msg"><strong id="sbT"></strong><span id="sbS"></span></div>
+  <button class="btn" id="discard">Discard</button>
+  <button class="btn primary" id="save">Save changes</button>
+</div>
+<script src="/static/helpers.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
