@@ -62,7 +62,7 @@ function filtersToQuery(state, tab) {
 
 // With a category picked the keyword menu lists only its keywords: a keyword from another category is dropped.
 function dropStaleKeyword(state, map) {
-  if (state.category && state.keyword && map && map[state.keyword] !== state.category) state.keyword = '';
+  if (state.category && state.keyword && map && Object.keys(map).length && map[state.keyword] !== state.category) state.keyword = '';
   return state;
 }
 
@@ -266,6 +266,7 @@ if (typeof window !== 'undefined') {
   };
 
   Dash.f = () => toRpcFilter(Dash.state);
+  Dash.today = () => todayIndia();   // used by admin.js (Task 9) when the cycle preset leaves from/to empty
   Dash.getKpis = () => Dash.rpcCached('m_kpis', { f: Dash.f() }).then((r) => r[0]);
   Dash.getSos = () => Dash.rpcCached('m_sos_by_brand', { f: Dash.f() });
 
