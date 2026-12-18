@@ -31,8 +31,7 @@
       const value = el('div', { className: 'value', textContent: '…' });
       const delta = el('div', { className: 'delta' });
       const label = el('div', { className: 'label' }, d.label + ' ',
-        el('button', { type: 'button', className: 'icon', textContent: 'ⓘ', title: 'What is this?', ariaLabel: 'Definition',
-          onclick: () => { info.hidden = !info.hidden; } }));
+        window.Dash.infoButton(info));
       box.append(el('div', { className: 'tile' }, label, value, delta));
       return { d, value, delta };
     });
@@ -130,11 +129,12 @@
     });
     const select = el('select', { ariaLabel: 'Region for the promotion mix' });
     promo.body.before(el('div', { className: 'form' }, el('label', {}, 'Region ', select)));
-    rpcF('m_promotion_mix').then((all) => {
+    const mix = rpcF('m_promotion_mix');
+    promo.show(mix.then((all) => C.sumPromoByBrand(all, '').slice(0, 12)));   // loading state now; a failure shows in the card
+    mix.then((all) => {
       const regions = [...new Set(all.map((r) => r.region))].sort();
       select.replaceChildren(el('option', { value: '', textContent: 'All regions' }), ...regions.map((r) => el('option', { value: r, textContent: r })));
       select.onchange = () => promo.show(Promise.resolve(C.sumPromoByBrand(all, select.value).slice(0, 12)));
-      select.onchange();
-    }).catch((err) => promo.show(Promise.reject(err)));
+    }).catch(() => {});
   };
 })();

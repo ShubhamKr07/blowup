@@ -15,6 +15,9 @@ const sos = [
 // Every option: one value axis pair at most (never two y axes) and no more than 8 distinct series colours.
 function checkRules(option) {
   assert.ok(!Array.isArray(option.yAxis), 'a single y axis');
+  assert.ok(!Array.isArray(option.xAxis), 'a single x axis');
+  assert.ok([option.xAxis, option.yAxis].filter((a) => a.type === 'value').length <= 1 || option.series.every((s) => s.type === 'scatter'),
+    'at most one value axis (a scatter has one per dimension)');
   assert.equal(option.animation, false);
 }
 
@@ -28,8 +31,13 @@ test('sosBarOption: organic dark, paid light with hatch, weighted tick on the sa
   assert.equal(paid.itemStyle.decal, C.HATCH);                  // hatch on paid only
   assert.equal(organic.itemStyle.decal, undefined);
   assert.equal(organic.stack, paid.stack);
-  assert.deepEqual(organic.data, [3 / 15, 2 / 15, 1 / 15]);
-  assert.deepEqual(paid.data, [2 / 15, 2 / 15, 0]);
+  assert.deepEqual(organic.data.map((d) => d.value), [3 / 15, 2 / 15, 1 / 15]);
+  assert.deepEqual(paid.data.map((d) => d.value), [2 / 15, 2 / 15, 0]);
+  assert.equal(organic.itemStyle.borderColor, C.PALETTE.surface);             // 2px surface gap between segments
+  assert.equal(organic.itemStyle.borderWidth, 2);
+  assert.equal(organic.data[1].itemStyle.borderColor, C.PALETTE.accent);      // the highlighted brand's bar wears the accent border
+  assert.equal(organic.data[0].itemStyle, undefined);
+  assert.match(JSON.stringify(o.legend.data), /path:\/\/M0,0L2/);             // the tick's legend icon is a tick
   assert.equal(tick.type, 'scatter');
   assert.deepEqual(tick.data.map((d) => d[1]), ['Alpha', 'Beta', 'Gamma']);   // same category axis
   near(tick.data[0][0], 160 / 482);                                           // same % axis
@@ -48,7 +56,7 @@ test('sosBarOption works with the folded Other row', () => {
     .map((r) => ({ ...r, total_slots: 15 }));
   const o = C.sosBarOption(rows);
   assert.deepEqual(o.yAxis.data, ['Alpha', 'Beta', 'Other']);
-  near(o.series[0].data[2] + o.series[1].data[2], 2 / 15);
+  near(o.series[0].data[2].value + o.series[1].data[2].value, 2 / 15);
 });
 
 test('heatmaps: one hue, brands by total slots, tooltips with counts', () => {
@@ -62,6 +70,9 @@ test('heatmaps: one hue, brands by total slots, tooltips with counts', () => {
   assert.deepEqual(o.xAxis.data, ['R1', 'R2']);
   assert.deepEqual(o.visualMap.inRange.color, C.PALETTE.seq);
   assert.equal(o.series[0].data.length, 3);                                   // Gamma left out
+  assert.equal(o.series[0].label.formatter({ data: o.series[0].data[0] }), '40.0%');   // same format as the tooltip
+  const hot = C.sosHeatmapOption(rows, { top: 2, highlight: 'Beta' }).series[0].data;
+  assert.deepEqual(hot.map((d) => d.itemStyle && d.itemStyle.borderColor), [undefined, undefined, C.PALETTE.accent]);
   assert.deepEqual(o.series[0].data[0].value, [0, 0, 0.4]);
   assert.match(o.series[0].data[0].tip, /Alpha<\/b> in R1<br>40\.0% \(mean over 2 keywords; 4 of 10 slots\)/);
   const a = C.adIntensityHeatmapOption([{ brand: 'Alpha', region: 'R1', slots: 4, paid_slots: 2, ad_intensity: 0.5, share_of_paid: 2 / 3 }]);
@@ -80,7 +91,9 @@ test('trendOption: highlight in colour, the rest grey; categorical colours when 
   assert.equal(color('Gamma'), C.PALETTE.grey);
   assert.ok(o.series.find((s) => s.name === 'Beta').lineStyle.width > o.series.find((s) => s.name === 'Alpha').lineStyle.width);
   const none = C.trendOption(rows, {});
-  assert.deepEqual(none.series.map((s) => s.lineStyle.color), C.PALETTE.categorical.slice(0, 3));
+  assert.deepEqual(none.series.map((s) => s.lineStyle.color), C.PALETTE.series.slice(0, 3));
+  assert.ok(!C.PALETTE.series.includes(C.PALETTE.accent) && !C.PALETTE.series.includes(C.PALETTE.premium));
+  assert.ok(o.legend, 'two or more series: a legend');
   const tip = o.tooltip.formatter([{ axisValue: '2026-12-10', seriesName: 'Beta', marker: '' }]);
   assert.match(tip, /Beta: 25\.0% \(1 of 4 slots read\)/);
   assert.match(tip, /Keywords covered: 3/);                                   // the keywords behind the point
@@ -129,7 +142,14 @@ test('promotion mix: 100% stacks, summed over regions or for one region', () => 
   checkRules(o);
   assert.equal(o.series.length, 4);
   near(o.series.reduce((a, s) => a + s.data[0], 0), 1);                       // each brand's four parts add to 100%
-  assert.deepEqual(o.series.map((s) => s.itemStyle.color), [C.PALETTE.promo.paid_only, C.PALETTE.promo.offer_only, C.PALETTE.promo.both, C.PALETTE.promo.neither]);
+  assert.deepEqual(o.series.map((s) => s.name), ['Paid ad only', 'Offer only', 'Both', 'Neither']);
+  assert.equal(o.series[0].itemStyle.color, C.PALETTE.paid);                  // paid is the paid colour plus the hatch, as everywhere
+  assert.equal(o.series[0].itemStyle.decal, C.HATCH);
+  assert.equal(o.series[1].itemStyle.decal, undefined);
+  const rest = o.series.slice(1).map((s) => s.itemStyle.color);
+  assert.equal(new Set(rest).size, 3);
+  for (const c of rest) assert.ok(C.PALETTE.series.includes(c), 'categorical, not the accent or the red');
+  assert.ok(o.series.every((s) => s.itemStyle.borderColor === C.PALETTE.surface && s.itemStyle.borderWidth === 2));
   assert.match(o.tooltip.formatter([{ dataIndex: 0 }]), /Alpha<\/b> \(6 slots\)/);
 });
 
@@ -146,4 +166,70 @@ test('XSS: database names are escaped in every HTML tooltip', () => {
   bad(C.paidByBrandOption([{ brand: evil, share_of_paid: 0, paid_slots: 0, all_paid_slots: 0, ad_dependence: 0, slots: 0 }]).tooltip.formatter([{ dataIndex: 0 }]));
   bad(C.scatterOption([{ ...sos[0], brand: evil }]).tooltip.formatter({ data: C.scatterOption([{ ...sos[0], brand: evil }]).series[0].data[0] }));
   bad(C.promotionMixOption([{ brand: evil, slots: 1, paid_only: 0, offer_only: 0, both_paid_and_offer: 0, neither: 1 }]).tooltip.formatter([{ dataIndex: 0 }]));
+});
+
+test('checkRules itself rejects a second value axis in any form', () => {
+  assert.throws(() => checkRules({ animation: false, series: [], xAxis: { type: 'value' }, yAxis: [{ type: 'value' }, { type: 'value' }] }));
+  assert.throws(() => checkRules({ animation: false, series: [], xAxis: [{ type: 'value' }], yAxis: { type: 'category' } }));
+  assert.throws(() => checkRules({ animation: false, series: [{ type: 'bar' }], xAxis: { type: 'value' }, yAxis: { type: 'value' } }));
+});
+
+test('Other folding with a highlighted brand: the highlight is its own row, Other excludes it, totals are exact', () => {
+  const four = [...sos, { ...sos[2], brand: 'Delta', slots: 2, organic_slots: 1, paid_slots: 1, sos: 2 / 15, organic_sos: 1 / 15, paid_sos: 1 / 15, weighted_sos: 0.1 }];
+  const sums = ['slots', 'organic_slots', 'paid_slots', 'sos', 'organic_sos', 'paid_sos', 'weighted_sos'];
+  const rows = A.foldTop(four, 1, sums, 'Gamma').map((r) => ({ ...r, total_slots: 15 }));
+  const o = C.sosBarOption(rows, { highlight: 'Gamma' });
+  checkRules(o);
+  assert.deepEqual(o.yAxis.data, ['Alpha', 'Gamma', 'Other']);
+  assert.equal(o.series[0].data[1].itemStyle.borderColor, C.PALETTE.accent);   // Gamma marked
+  assert.equal(o.series[0].data[2].itemStyle, undefined);                      // Other not
+  near(o.series[0].data[2].value, 2 / 15 + 1 / 15);                            // Beta + Delta organic
+  near(rows.reduce((a, r) => a + r.slots, 0), 5 + 4 + 1 + 2);                  // nothing lost or doubled
+});
+
+test('trend colour stays with the brand when the row order changes', () => {
+  const mk = (order) => C.trendOption(order.map((b) => ({ period: '2026-12-10', brand: b, slots: 1, period_slots: 4, keywords_covered: 1, sos: 0.25 })), {});
+  const colours = (o) => Object.fromEntries(o.series.map((s) => [s.name, s.lineStyle.color]));
+  assert.deepEqual(colours(mk(['Alpha', 'Beta', 'Gamma'])), colours(mk(['Gamma', 'Alpha', 'Beta'])));
+});
+
+// Walk an option: every `color` that belongs to a text style (label, axisLabel, endLabel, legend/text styles, rich) must not be the accent.
+function textColours(node, inText, out, path) {
+  if (Array.isArray(node)) return node.forEach((n, i) => textColours(n, inText, out, path + '[' + i + ']'));
+  if (!node || typeof node !== 'object') return;
+  for (const [k, v] of Object.entries(node)) {
+    if (k === 'color' && inText) out.push([path, v]);
+    else if (k === 'itemStyle' || k === 'lineStyle' || k === 'decal') continue;
+    else textColours(v, inText || /label|textStyle|rich|^hl$/i.test(k), out, path + '.' + k);
+  }
+}
+
+test('no text style uses the accent colour', () => {
+  const trendRows = ['Alpha', 'Beta'].map((b) => ({ period: '2026-12-10', brand: b, slots: 1, period_slots: 4, keywords_covered: 1, sos: 0.25 }));
+  const hm = [{ brand: 'Beta', place: 'R1', slots: 1, place_slots: 2, keywords: 1, sos: 0.5 }];
+  const br = [{ brand: 'Beta', share_of_paid: 0.5, paid_slots: 2, all_paid_slots: 4, ad_dependence: 0.4, slots: 5 }];
+  const options = [C.sosBarOption(sos, { highlight: 'Beta' }), C.sosHeatmapOption(hm, { highlight: 'Beta' }),
+    C.adIntensityHeatmapOption([{ brand: 'Beta', region: 'R1', slots: 1, paid_slots: 1, ad_intensity: 1, share_of_paid: 1 }], { highlight: 'Beta' }),
+    C.trendOption(trendRows, { highlight: 'Beta' }), C.paidByBrandOption(br, { highlight: 'Beta' }), C.scatterOption(sos, { highlight: 'Beta' })];
+  for (const o of options) {
+    const found = [];
+    textColours(o, false, found, '');
+    assert.ok(found.length > 0);
+    for (const [path, c] of found) assert.notEqual(c, C.PALETTE.accent, path);
+  }
+  // the highlighted name is bold ink
+  assert.equal(options[0].yAxis.axisLabel.rich.hl.color, C.PALETTE.ink);
+  assert.equal(options[3].series[1].endLabel.fontWeight, 'bold');
+  assert.equal(options[5].series[0].data[1].label.fontWeight, 'bold');
+});
+
+test('cleanLabel strips rich-text markup characters and is used in canvas labels', () => {
+  assert.equal(C.cleanLabel('A{b}|c'), 'Abc');
+  assert.equal(C.cleanLabel(null), '');
+  const evil = 'X{hl|Y}';
+  assert.equal(C.sosBarOption([{ ...sos[0], brand: evil }]).yAxis.axisLabel.formatter(evil), 'XhlY');
+  const t = C.trendOption([{ period: 'p', brand: evil, slots: 1, period_slots: 2, keywords_covered: 1, sos: 0.5 }], {});
+  assert.equal(t.series[0].endLabel.formatter(), 'XhlY');
+  const sc = C.scatterOption([{ ...sos[0], brand: evil }]);
+  assert.equal(sc.series[0].data[0].label.formatter(), 'XhlY');
 });

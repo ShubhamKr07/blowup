@@ -246,6 +246,14 @@ if (typeof window !== 'undefined') {
   Dash.$ = $;
   Dash.el = el;
 
+  // The (i) button that shows or hides a definition box; every button of one box keeps aria-expanded in step with it.
+  Dash.infoButton = (box) => {
+    const btn = el('button', { type: 'button', className: 'icon', textContent: 'ⓘ', title: 'What is this?', ariaLabel: 'Definition', ariaExpanded: 'false',
+      onclick: () => { box.hidden = !box.hidden; box.infoButtons.forEach((b) => { b.ariaExpanded = String(!box.hidden); }); } });
+    (box.infoButtons = box.infoButtons || []).push(btn);
+    return btn;
+  };
+
   // ---- data access ----
 
   // One RPC, all its rows: PostgREST returns at most 1000 rows per request, so read on until a short page.
@@ -283,8 +291,7 @@ if (typeof window !== 'undefined') {
     const def = window.METRIC_DEFS[spec.id] || '';
     const body = el('div', { className: 'body' });
     const defBox = el('p', { className: 'def', hidden: true }, def);
-    const info = el('button', { className: 'icon', type: 'button', title: 'What is this?', ariaLabel: 'Definition',
-      textContent: 'ⓘ', onclick: () => { defBox.hidden = !defBox.hidden; } });
+    const info = Dash.infoButton(defBox);
     const toggle = el('button', { type: 'button', textContent: 'Table', hidden: !spec.option || spec.withTable,
       onclick: () => { showTable = !showTable; toggle.textContent = showTable ? 'Chart' : 'Table'; draw(); } });
     const csv = el('button', { type: 'button', textContent: 'CSV', onclick: () => {
