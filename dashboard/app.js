@@ -199,7 +199,8 @@ function topBrands(rows, n) {   // brands with the most slots over rows that car
 function csvText(columns, rows) {   // columns: [{key, label}]; a BOM first so Excel reads the rupee sign right
   const cell = (v) => {
     if (v == null) return '';
-    const s = typeof v === 'object' ? JSON.stringify(v) : String(v);
+    let s = typeof v === 'object' ? JSON.stringify(v) : String(v);
+    if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = "'" + s;   // spreadsheet formula injection: a leading quote makes it text
     return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   };
   return '﻿' + [columns.map((c) => cell(c.label)).join(','),
@@ -248,8 +249,10 @@ if (typeof window !== 'undefined') {
 
   // The (i) button that shows or hides a definition box; every button of one box keeps aria-expanded in step with it.
   Dash.infoButton = (box) => {
-    const btn = el('button', { type: 'button', className: 'icon', textContent: 'ⓘ', title: 'What is this?', ariaLabel: 'Definition', ariaExpanded: 'false',
-      onclick: () => { box.hidden = !box.hidden; box.infoButtons.forEach((b) => { b.ariaExpanded = String(!box.hidden); }); } });
+    const btn = el('button', { type: 'button', className: 'icon', textContent: 'ⓘ', title: 'What is this?',
+      onclick: () => { box.hidden = !box.hidden; box.infoButtons.forEach((b) => b.setAttribute('aria-expanded', String(!box.hidden))); } });
+    btn.setAttribute('aria-label', 'Definition');
+    btn.setAttribute('aria-expanded', 'false');
     (box.infoButtons = box.infoButtons || []).push(btn);
     return btn;
   };

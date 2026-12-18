@@ -92,7 +92,7 @@ test('trendOption: highlight in colour, the rest grey; categorical colours when 
   assert.ok(o.series.find((s) => s.name === 'Beta').lineStyle.width > o.series.find((s) => s.name === 'Alpha').lineStyle.width);
   const none = C.trendOption(rows, {});
   assert.deepEqual(none.series.map((s) => s.lineStyle.color), C.PALETTE.series.slice(0, 3));
-  assert.ok(!C.PALETTE.series.includes(C.PALETTE.accent) && !C.PALETTE.series.includes(C.PALETTE.premium));
+  assert.ok(!C.PALETTE.series.includes(C.PALETTE.accent) && !C.PALETTE.series.includes(C.PALETTE.red));
   assert.ok(o.legend, 'two or more series: a legend');
   const tip = o.tooltip.formatter([{ axisValue: '2026-12-10', seriesName: 'Beta', marker: '' }]);
   assert.match(tip, /Beta: 25\.0% \(1 of 4 slots read\)/);
@@ -148,7 +148,8 @@ test('promotion mix: 100% stacks, summed over regions or for one region', () => 
   assert.equal(o.series[1].itemStyle.decal, undefined);
   const rest = o.series.slice(1).map((s) => s.itemStyle.color);
   assert.equal(new Set(rest).size, 3);
-  for (const c of rest) assert.ok(C.PALETTE.series.includes(c), 'categorical, not the accent or the red');
+  for (const c of rest.slice(0, 2)) assert.ok(C.PALETTE.series.includes(c), 'categorical, not the accent or the red');
+  assert.equal(rest[2], C.PALETTE.grey);                                      // the residual category recedes
   assert.ok(o.series.every((s) => s.itemStyle.borderColor === C.PALETTE.surface && s.itemStyle.borderWidth === 2));
   assert.match(o.tooltip.formatter([{ dataIndex: 0 }]), /Alpha<\/b> \(6 slots\)/);
 });
@@ -166,6 +167,59 @@ test('XSS: database names are escaped in every HTML tooltip', () => {
   bad(C.paidByBrandOption([{ brand: evil, share_of_paid: 0, paid_slots: 0, all_paid_slots: 0, ad_dependence: 0, slots: 0 }]).tooltip.formatter([{ dataIndex: 0 }]));
   bad(C.scatterOption([{ ...sos[0], brand: evil }]).tooltip.formatter({ data: C.scatterOption([{ ...sos[0], brand: evil }]).series[0].data[0] }));
   bad(C.promotionMixOption([{ brand: evil, slots: 1, paid_only: 0, offer_only: 0, both_paid_and_offer: 0, neither: 1 }]).tooltip.formatter([{ dataIndex: 0 }]));
+});
+
+test('storeMixOption: ordinal blue ramp, express share and reach in the tooltip', () => {
+  const rows = [{ brand: 'Alpha', slots: 5, express_slots: 4, longtail_slots: 1, super_longtail_slots: 0, other_slots: 0, express_share: 0.8, brand_express_stores: 3, all_express_stores: 3, store_reach: 1 }];
+  const o = C.storeMixOption(rows);
+  assert.deepEqual(o.series.map((s) => s.itemStyle.color), [C.PALETTE.store.express, C.PALETTE.store.longtail, C.PALETTE.store.super_longtail, C.PALETTE.store.other]);
+  assert.deepEqual(o.series.map((s) => s.data[0]), [0.8, 0.2, 0, 0]);
+  assert.match(o.tooltip.formatter([{ dataIndex: 0 }]), /Express store reach 100\.0% \(3 of 3 stores\)/);
+});
+
+test('discountBoxOption: five numbers per brand', () => {
+  const rows = [{ brand: 'Alpha', slots: 5, listings: 5, median: 0.1, p25: 0.1, p75: 0.12, min: 0.05, max: 0.2 }];
+  const o = C.discountBoxOption(rows);
+  checkRules(o);
+  assert.deepEqual(o.series[0].data[0].value, [0.05, 0.1, 0.1, 0.12, 0.2]);
+  assert.match(o.tooltip.formatter({ dataIndex: 0 }), /Median 10\.0%/);
+});
+
+test('priceIndexOption: diverging around 1.00, cheaper left, premium right, neither side the status red', () => {
+  const rows = [
+    { brand: 'Dot', price_index: 0.7037, median_unit_price: 150, priced_slots: 3, left_out_slots: 0 },
+    { brand: 'Alpha', price_index: 1.0667, median_unit_price: 190, priced_slots: 5, left_out_slots: 0 },
+    { brand: 'Beta', price_index: 1.0741, median_unit_price: 180, priced_slots: 3, left_out_slots: 1 },
+  ];
+  const o = C.priceIndexOption(rows, { unit: 'ml', highlight: 'Beta' });
+  checkRules(o);
+  const d = o.series[0].data;
+  near(d[0].value, -0.2963);
+  assert.equal(d[0].itemStyle.color, C.PALETTE.cheaper);
+  assert.equal(d[1].itemStyle.color, C.PALETTE.premium);
+  assert.equal(d[2].itemStyle.color, C.PALETTE.accent);                       // highlighted
+  assert.notEqual(C.PALETTE.premium, C.PALETTE.red);
+  assert.notEqual(C.PALETTE.cheaper, C.PALETTE.premium);
+  assert.match(o.xAxis.name, /cheaper.*premium/);                              // the sides are named in text
+  assert.equal(d[0].label.position, 'left');
+  assert.equal(d[1].label.position, 'right');
+  assert.equal(o.xAxis.min, -o.xAxis.max);                                    // symmetric around 1.00
+  assert.equal(o.xAxis.axisLabel.formatter(0), '1.00');
+  assert.equal(o.xAxis.axisLabel.formatter(-0.2), '0.80');
+  assert.match(o.tooltip.formatter([{ dataIndex: 2 }]), /Price index 1\.07.*3 priced slots, 1 left out/);
+});
+
+test('promotion mix: Neither is the neutral grey', () => {
+  assert.equal(C.promotionMixOption([{ brand: 'A', slots: 1, neither: 1 }]).series[3].itemStyle.color, C.PALETTE.grey);
+});
+
+test('XSS: Task 8 builders escape database names', () => {
+  const evil = '<img src=x onerror=1>';
+  const bad = (html) => assert.ok(!html.includes(evil) && html.includes('&lt;img'), html);
+  bad(C.storeMixOption([{ brand: evil, slots: 1 }]).tooltip.formatter([{ dataIndex: 0 }]));
+  bad(C.discountBoxOption([{ brand: evil }]).tooltip.formatter({ dataIndex: 0 }));
+  bad(C.priceIndexOption([{ brand: evil, price_index: 1 }], { unit: evil }).tooltip.formatter([{ dataIndex: 0 }]));
+  assert.equal(C.priceIndexOption([{ brand: 'a{b|c}', price_index: 1 }], { unit: 'ml' }).yAxis.axisLabel.formatter('a{b|c}'), 'abc');
 });
 
 test('checkRules itself rejects a second value axis in any form', () => {

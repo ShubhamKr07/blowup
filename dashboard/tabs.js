@@ -137,4 +137,117 @@
       select.onchange = () => promo.show(Promise.resolve(C.sumPromoByBrand(all, select.value).slice(0, 12)));
     }).catch(() => {});
   };
+  // ---- Price ----
+
+  window.Dash.tabs.price = (panel) => {
+    const g = grid(panel);
+
+    card(g, { id: 'discount_by_brand', title: 'Discount spread by brand', columns: [
+      { key: 'brand', label: 'Brand' }, { key: 'slots', label: 'Slots', fmt: 'int' }, { key: 'listings', label: 'Listings with a discount', fmt: 'int' },
+      { key: 'median', label: 'Median', fmt: 'pct' }, { key: 'p25', label: '25th percentile', fmt: 'pct' }, { key: 'p75', label: '75th percentile', fmt: 'pct' },
+      { key: 'min', label: 'Min', fmt: 'pct' }, { key: 'max', label: 'Max', fmt: 'pct' }],
+      option: (rows) => C.discountBoxOption(rows, { highlight: hl() }), height: (rows) => C.barHeight(rows.length),
+    }).show(rpcF('m_discount_by_brand').then((rows) => rows.slice(0, 12)));
+
+    const index = rpcF('m_price_index');
+    for (const unit of ['ml', 'g']) {
+      card(g, { id: 'price_index', title: `Price index per 100 ${unit}`, half: true, empty: `No brand with a priced pack in ${unit} in this range`, columns: [
+        { key: 'brand', label: 'Brand' }, { key: 'price_index', label: 'Price index', fmt: 'num' }, { key: 'median_unit_price', label: `Median ₹ per 100 ${unit}`, fmt: 'rupee' },
+        { key: 'priced_slots', label: 'Priced slots', fmt: 'int' }, { key: 'left_out_slots', label: 'Left out', fmt: 'int' }],
+        option: (rows) => C.priceIndexOption(rows, { unit, highlight: hl() }), height: (rows) => C.barHeight(rows.length),
+      }).show(index.then((rows) => rows.filter((r) => r.unit === unit).slice(0, 20)));
+    }
+
+    const place = () => (window.Dash.state.region ? 'PIN' : 'Region');
+    card(g, { id: 'pack_size', title: 'Most common pack size by keyword and ' + place().toLowerCase(), columns: [
+      { key: 'keyword', label: 'Keyword' }, { key: 'place', label: place() }, { key: 'pack_size', label: 'Most common pack' },
+      { key: 'pack_slots', label: 'Slots', fmt: 'int' }, { key: 'cell_slots', label: 'Slots in cell', fmt: 'int' }, { key: 'share', label: 'Share', fmt: 'pct' }],
+    }).show(rpcF('m_pack_size'));
+
+    card(g, { id: 'brand_pack_size', title: 'Most common pack size by brand and keyword', columns: [
+      { key: 'brand', label: 'Brand' }, { key: 'keyword', label: 'Keyword' }, { key: 'pack_size', label: 'Most common pack' },
+      { key: 'pack_slots', label: 'Slots', fmt: 'int' }, { key: 'brand_slots', label: 'Brand slots there', fmt: 'int' }, { key: 'share', label: 'Share', fmt: 'pct' }],
+    }).show(rpcF('m_brand_pack_size'));
+  };
+
+  // ---- Dark stores ----
+
+  window.Dash.tabs.darkstores = (panel) => {
+    const g = grid(panel);
+
+    card(g, { id: 'dark_store_mix', title: 'Store type by brand', withTable: true, columns: [
+      { key: 'brand', label: 'Brand' }, { key: 'slots', label: 'Slots', fmt: 'int' }, { key: 'express_slots', label: 'Express', fmt: 'int' },
+      { key: 'longtail_slots', label: 'Longtail', fmt: 'int' }, { key: 'super_longtail_slots', label: 'Super longtail', fmt: 'int' },
+      { key: 'other_slots', label: 'Other', fmt: 'int' }, { key: 'express_share', label: 'Express share', fmt: 'pct' },
+      { key: 'brand_express_stores', label: 'Express stores', fmt: 'int' }, { key: 'store_reach', label: 'Store reach', fmt: 'pct' }],
+      option: (rows) => C.storeMixOption(rows), height: (rows) => C.barHeight(rows.length),
+    }).show(rpcF('m_dark_store_mix').then((rows) => rows.slice(0, 12)));
+
+    card(g, { id: 'stores_by_pin', title: 'Stores seen at each PIN', columns: [
+      { key: 'pin_code', label: 'PIN' }, { key: 'region', label: 'Region' }, { key: 'merchant_store_id', label: 'Store' },
+      { key: 'merchant_type', label: 'Type' }, { key: 'searches', label: 'Searches', fmt: 'int' }, { key: 'slots', label: 'Slots', fmt: 'int' },
+      { key: 'first_day', label: 'First seen' }, { key: 'last_day', label: 'Last seen' }],
+    }).show(rpcF('m_stores_by_pin'));
+  };
+
+  // ---- Explore ----
+
+  const EXPLORE_COLUMNS = [
+    { key: 'day', label: 'Day' }, { key: 'keyword', label: 'Keyword' }, { key: 'pin_code', label: 'PIN' }, { key: 'region', label: 'Region' },
+    { key: 'slot', label: 'Slot', fmt: 'int' }, { key: 'brand_display', label: 'Brand' }, { key: 'product', label: 'Product' },
+    { key: 'size', label: 'Size' }, { key: 'selling_price_rs', label: 'Price', fmt: 'rupee' }, { key: 'mrp_rs', label: 'MRP', fmt: 'rupee' },
+    { key: 'is_paid', label: 'Paid', fmt: 'bool' }, { key: 'has_offer', label: 'Offer', fmt: 'bool' }, { key: 'merchant_type', label: 'Store type' },
+    { key: 'unit_price', label: '₹ per 100 ml/g', fmt: 'num' }, { key: 'discount_pct_calc', label: 'Discount', fmt: 'pct' }];
+  const PAGE = 50, CSV_PAGE = 500, CSV_MAX = 50000;
+
+  // m_explore pages itself (page, page_size up to 500), so it is called directly, not through Dash.rpc's range paging.
+  const explorePage = async (page, size) => {
+    const { data, error } = await window.Dash.client.rpc('m_explore', { f: f(), page, page_size: size });
+    if (error) throw error;
+    return data;
+  };
+
+  window.Dash.tabs.explore = (panel) => {
+    let page = 1, cancelled = false, busy = false;
+    const idle = 'Download CSV (up to 50,000 rows)';
+    const status = el('span', {});
+    const prev = el('button', { type: 'button', textContent: 'Previous', onclick: () => { page -= 1; load(); } });
+    const next = el('button', { type: 'button', textContent: 'Next', onclick: () => { page += 1; load(); } });
+    const download = el('button', { type: 'button', textContent: idle, onclick: () => { if (busy) cancelled = true; else downloadAll(); } });
+    const c = card(panel, { id: 'explore', title: 'Slots', columns: EXPLORE_COLUMNS });
+    c.body.before(el('div', { className: 'pager' }, prev, status, next, download));
+
+    function load() {
+      prev.disabled = page === 1;
+      status.textContent = `Page ${page}`;
+      c.show(explorePage(page, PAGE).then((data) => { next.disabled = data.length < PAGE; return data; }));
+    }
+
+    async function downloadAll() {
+      const all = [];
+      busy = true; cancelled = false;
+      try {
+        for (let p = 1; all.length < CSV_MAX && !cancelled; p += 1) {
+          download.textContent = `Downloading ${fmtInt(all.length)} rows. Click to cancel`;
+          const data = await explorePage(p, CSV_PAGE);
+          all.push(...data);
+          if (data.length < CSV_PAGE) break;
+        }
+        if (cancelled) { download.textContent = 'Cancelled'; return; }
+        const rows = all.slice(0, CSV_MAX);
+        if (!rows.length) { download.textContent = 'Nothing to download'; return; }
+        const columns = Object.keys(rows[0]).map((key) => ({ key, label: key }));
+        window.Dash.download(`explore_${window.Dash.fileTag(window.Dash.state)}.csv`, window.Dash.csvText(columns, rows));
+        download.textContent = `Downloaded ${fmtInt(rows.length)} rows`;
+      } catch (err) {
+        if (window.Dash.classifyError(err) === 'auth') return window.Dash.sessionLost();
+        download.textContent = window.Dash.errorText(err);
+      } finally {
+        busy = false;
+        setTimeout(() => { if (!busy) download.textContent = idle; }, 4000);
+      }
+    }
+
+    load();
+  };
 })();

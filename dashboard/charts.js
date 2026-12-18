@@ -9,12 +9,12 @@ const F = typeof module !== 'undefined' ? require('./app.js') : window.Dash;
 const PALETTE = {
   organic: '#1757ac', paid: '#84b9f3', accent: '#f47230', grey: '#c2c2c2', ink: '#191919', muted: '#666666',
   categorical: ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'],
-  grid: '#e7e7e7', surface: '#ffffff', bar: '#257de0', cheaper: '#257de0', premium: '#ec4647',
+  grid: '#e7e7e7', surface: '#ffffff', bar: '#257de0', red: '#ec4647', cheaper: '#00b894', premium: '#6a4ce2',   // diverging pair (two hues, grey at 1.00); the status red stays out
   seq: ['#cce3fd', '#84b9f3', '#338ced', '#1b64be', '#0e3d7e'],   // one blue ramp for magnitude
   store: { express: '#1757ac', longtail: '#338ced', super_longtail: '#84b9f3', other: '#c2c2c2' },
 };
 // the categorical colours with the accent (highlight) and the red (status) left out, for brands that are not the highlight
-PALETTE.series = PALETTE.categorical.filter((c) => c !== PALETTE.accent && c !== PALETTE.premium);
+PALETTE.series = PALETTE.categorical.filter((c) => c !== PALETTE.accent && c !== PALETTE.red);
 const HATCH = { symbol: 'rect', dashArrayX: [1, 0], dashArrayY: [2, 4], rotation: Math.PI / 4, color: 'rgba(23, 87, 172, 0.6)' };
 const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
 // ECharts renders a string returned by a tooltip formatter as HTML, and names come from the database: escape them.
@@ -205,7 +205,7 @@ const PROMO_SEGMENTS = [
   { key: 'paid_only', label: 'Paid ad only', color: PALETTE.paid, decal: HATCH },
   { key: 'offer_only', label: 'Offer only', color: PALETTE.series[1] },
   { key: 'both_paid_and_offer', label: 'Both', color: PALETTE.series[5] },
-  { key: 'neither', label: 'Neither', color: PALETTE.series[2] },
+  { key: 'neither', label: 'Neither', color: PALETTE.grey },
 ];
 const PROMO_PARTS = PROMO_SEGMENTS.map((g) => g.key);
 function promotionMixOption(rows) {   // m_promotion_mix rows for one region (or summed over all), one row per brand
@@ -225,7 +225,58 @@ function sumPromoByBrand(rows, region) {   // one row per brand for the chosen r
   return [...by.values()].sort((a, b) => b.slots - a.slots || (a.brand < b.brand ? -1 : 1));
 }
 
+const STORE_SEGMENTS = [
+  { key: 'express_slots', label: 'Express', color: PALETTE.store.express },
+  { key: 'longtail_slots', label: 'Longtail', color: PALETTE.store.longtail },
+  { key: 'super_longtail_slots', label: 'Super longtail', color: PALETTE.store.super_longtail },
+  { key: 'other_slots', label: 'Other', color: PALETTE.store.other },
+];
+function storeMixOption(rows) {   // m_dark_store_mix
+  return stackedPercentOption(rows, { segments: STORE_SEGMENTS,
+    tip: (r) => `<b>${esc(r.brand)}</b> (${F.fmtInt(r.slots)} slots)<br>Express ${F.fmtInt(r.express_slots)} (${F.fmtPct(r.express_share)})` +
+      `<br>Longtail ${F.fmtInt(r.longtail_slots)}<br>Super longtail ${F.fmtInt(r.super_longtail_slots)}<br>Other ${F.fmtInt(r.other_slots)}` +
+      `<br>Express store reach ${F.fmtPct(r.store_reach)} (${F.fmtInt(r.brand_express_stores)} of ${F.fmtInt(r.all_express_stores)} stores)` });
+}
+
+// Price: box plot of discount per brand. rows = m_discount_by_brand (brands with at least one discount value).
+function discountBoxOption(rows, { highlight = '' } = {}) {
+  return base({
+    tooltip: { formatter: (p) => { const r = rows[p.dataIndex];
+      return `<b>${esc(r.brand)}</b> (${F.fmtInt(r.listings)} listings of ${F.fmtInt(r.slots)} slots)<br>Median ${F.fmtPct(r.median)}` +
+        `<br>25th to 75th percentile ${F.fmtPct(r.p25)} to ${F.fmtPct(r.p75)}<br>Min ${F.fmtPct(r.min)}, max ${F.fmtPct(r.max)}`; } },
+    xAxis: { type: 'value', axisLabel: { formatter: axisPct, color: PALETTE.muted }, splitLine: { lineStyle: { color: PALETTE.grid } } },
+    yAxis: { type: 'category', inverse: true, data: rows.map((r) => r.brand), axisLabel: brandLabels(highlight) },
+    series: [{ type: 'boxplot', boxWidth: [8, 20], itemStyle: { color: PALETTE.grey, borderColor: PALETTE.muted },
+      data: rows.map((r) => ({ value: [num(r.min), num(r.p25), num(r.median), num(r.p75), num(r.max)],
+        itemStyle: r.brand === highlight ? { color: PALETTE.grey, borderColor: PALETTE.accent, borderWidth: 2 } : undefined })) }],
+  });
+}
+
+// Price: diverging bars around 1.00 (cheaper left, premium right), one chart per unit. rows = m_price_index for one unit.
+// Two hues with the sides named in the axis text, so the meaning is not colour alone; the status red is not used.
+function priceIndexOption(rows, { unit, highlight = '' }) {
+  const span = Math.max(0.1, Math.ceil(Math.max(0, ...rows.map((r) => Math.abs(num(r.price_index) - 1))) * 10) / 10) + 0.1;
+  return base({
+    grid: { left: 8, right: 28, top: 32, bottom: 36, containLabel: true },
+    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: (ps) => { const r = rows[ps[0].dataIndex];
+      return `<b>${esc(r.brand)}</b> (per 100 ${esc(unit)})<br>Price index ${F.fmtNum(r.price_index)} (1.00 = market median)` +
+        `<br>Median price ${F.fmtRupee(r.median_unit_price)} per 100 ${esc(unit)}<br>${F.fmtInt(r.priced_slots)} priced slots, ` +
+        `${F.fmtInt(r.left_out_slots)} left out (no parsed size or price)`; } },
+    xAxis: { type: 'value', min: -span, max: span, name: '← cheaper than the market median          premium →', nameLocation: 'middle', nameGap: 26,
+      nameTextStyle: { color: PALETTE.ink }, axisLabel: { formatter: (v) => (1 + v).toFixed(2), color: PALETTE.muted },
+      splitLine: { lineStyle: { color: PALETTE.grid } } },
+    yAxis: { type: 'category', inverse: true, data: rows.map((r) => r.brand), axisLine: { onZero: true },
+      axisLabel: { ...brandLabels(highlight), align: 'right' }, axisTick: { show: false }, position: 'left' },
+    series: [{ type: 'bar', barMaxWidth: 20, data: rows.map((r) => ({ value: num(r.price_index) - 1,
+      itemStyle: { color: r.brand === highlight ? PALETTE.accent : num(r.price_index) < 1 ? PALETTE.cheaper : PALETTE.premium },
+      label: { position: num(r.price_index) < 1 ? 'left' : 'right' } })),
+      label: { show: true, formatter: (p) => F.fmtNum(num(rows[p.dataIndex].price_index)), color: PALETTE.muted },
+      markLine: { silent: true, symbol: 'none', lineStyle: { color: PALETTE.ink }, label: { formatter: '1.00', position: 'start' }, data: [{ xAxis: 0 }] } }],
+  });
+}
+
 const chartsApi = { PALETTE, HATCH, barHeight, median, sosBarOption, sosHeatmapOption, adIntensityHeatmapOption,
-  esc, cleanLabel, trendOption, paidByKeywordOption, paidByBrandOption, scatterOption, promotionMixOption, sumPromoByBrand };
+  esc, cleanLabel, trendOption, paidByKeywordOption, paidByBrandOption, scatterOption, promotionMixOption, sumPromoByBrand,
+  storeMixOption, discountBoxOption, priceIndexOption };
 if (typeof module !== 'undefined') module.exports = chartsApi;
 if (typeof window !== 'undefined') window.Charts = chartsApi;

@@ -172,6 +172,12 @@ test('csvText quotes commas, quotes and newlines', () => {
   assert.equal(A.csvText(cols, []), '﻿Brand,"Slots, all"\r\n');
 });
 
+test('csvText guards spreadsheet formulas in text but leaves numbers alone', () => {
+  const cols = [{ key: 'a', label: 'A' }];
+  const out = A.csvText(cols, [{ a: '=1+1' }, { a: '@x' }, { a: '-cmd' }, { a: '+1' }, { a: -5 }, { a: 'ok' }]);
+  assert.equal(out, "\ufeffA\r\n'=1+1\r\n'@x\r\n'-cmd\r\n'+1\r\n-5\r\nok\r\n");
+});
+
 test('error classes', () => {
   assert.equal(A.classifyError(new TypeError('Failed to fetch')), 'paused');
   assert.equal(A.classifyError({ message: 'x', status: 503 }), 'paused');
