@@ -407,7 +407,7 @@ if (typeof window !== 'undefined') {
     $('#send-link').disabled = false;
     if (error) { $('#login-note').textContent = errorText(error); return; }
     localStorage.setItem('dash.return', location.search);   // the link may open in another tab: keep the filters
-    $('#login-note').textContent = 'Check your email and click the sign-in link.';
+    $('#login-note').textContent = 'Check your email and click the sign-in link. This tab signs in too when you come back to it.';
   }
 
   async function verifyCode() {
@@ -634,6 +634,15 @@ if (typeof window !== 'undefined') {
       else if (!session && event === 'SIGNED_OUT' && !Dash.manualSignOut) Dash.sessionLost();
       else if (!session) { Dash.entered = false; Dash.manualSignOut = false; Dash.cache.clear(); showLogin(''); }
     });
+    // The email link opens in a new tab, which signs in and saves the session. When the person comes back to this
+    // tab (or the saved session changes), pick that session up instead of staying on the login screen.
+    const pickUp = async () => {
+      if (Dash.entered) return;
+      const { data } = await Dash.client.auth.getSession();
+      if (data && data.session && !Dash.entered) { Dash.entered = true; enter(data.session); }
+    };
+    window.addEventListener('focus', pickUp);
+    window.addEventListener('storage', pickUp);
   };
 
   window.addEventListener('DOMContentLoaded', Dash.init);
