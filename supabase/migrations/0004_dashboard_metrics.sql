@@ -51,8 +51,10 @@ $$;
 
 -- One row. Headline numbers use every slot of the current period; the two shares are keyword-balanced (rule 1).
 -- Changes are like for like (rule 2): both sides use only the matched keyword x PIN pairs, those searched in both
--- periods; no matched pair gives null changes. Counts have no change (the rotation drives them). Coverage (rule 3):
--- keywords and pairs, matched against current. N = the top N used (spec 4.1).
+-- periods; no matched pair gives null changes. Both sides of a change keep only slots <= the smallest top N across
+-- the two periods (spec 4.1), so a run with a smaller top N on either side cannot skew the change. Counts have no
+-- change (the rotation drives them). Coverage (rule 3): keywords and pairs, matched against current. top_n = the top
+-- N of the current period (spec 4.1).
 create function public.m_kpis(f jsonb)
 returns table (
   top_n int, searches bigint, slots bigint, brands bigint, paid_share numeric, express_share numeric,
@@ -64,19 +66,23 @@ language sql
 stable
 set search_path = ''
 as $$
-  with cur as (
-    select run_id, pin_code, keyword, brand_display, is_paid as paid, merchant_type is not distinct from 'express' as express
+  with depth as (
+    select least(public.top_n_cap(f), public.top_n_cap(public.f_prev(f))) as n
+  ), cur as (
+    select run_id, pin_code, keyword, brand_display, slot, is_paid as paid, merchant_type is not distinct from 'express' as express
     from public.filtered_slots(f)
+  ), cl as (
+    select * from cur where slot <= (select n from depth)
   ), prev as (
     select pin_code, keyword, is_paid as paid, merchant_type is not distinct from 'express' as express
-    from public.filtered_slots(public.f_prev(f))
+    from public.base_slots(public.f_prev(f)) where slot <= (select n from depth)
   ), matched as (
-    select distinct c.keyword, c.pin_code from cur c join prev p on p.keyword = c.keyword and p.pin_code = c.pin_code
+    select distinct c.keyword, c.pin_code from cl c join prev p on p.keyword = c.keyword and p.pin_code = c.pin_code
   ), hc as (
     select keyword, avg(paid::int) as paid, avg(express::int) as express from cur group by keyword
   ), lc as (
     select c.keyword, avg(c.paid::int) as paid, avg(c.express::int) as express
-    from cur c join matched m on m.keyword = c.keyword and m.pin_code = c.pin_code group by c.keyword
+    from cl c join matched m on m.keyword = c.keyword and m.pin_code = c.pin_code group by c.keyword
   ), lp as (
     select p.keyword, avg(p.paid::int) as paid, avg(p.express::int) as express
     from prev p join matched m on m.keyword = p.keyword and m.pin_code = p.pin_code group by p.keyword
@@ -153,10 +159,10 @@ as $$
   order by pb.place, sum(pb.n) desc, pb.brand_display
 $$;
 
--- Trend (rule 4). Points: each India day with slots in the range, or, when the range is longer than 31 days, each ISO
+-- Trend (rule 4). Points: each India day with slots in the range, or, when a date range is longer than 31 days, each ISO
 -- week (Monday start) with slots, at the week's end (clamped to the range end). Each point reads, for every keyword x
 -- PIN pair, its latest search inside the R days ending on the point (R = cycle_window_days()), then shares as in
--- rule 1. The window reaches back before "from". With a cycle in f the points are the days of that cycle. Every
+-- rule 1. The window reaches back before "from". With a cycle in f the points are the days of that cycle, however long it is. Every
 -- point has a row for every given brand (0 when it has no slot); keywords_covered = keywords behind the point.
 create function public.m_sos_trend(f jsonb, brands text[])
 returns table (
@@ -169,14 +175,15 @@ as $$
 declare
   r record;
   rdays int := public.cycle_window_days();
-  cap int := public.top_n_cap(f);
+  cap int;
   weekly boolean;
   src jsonb;
 begin
   select * into r from public.f_range(f);
-  weekly := r.d2 - r.d1 + 1 > 31;
+  weekly := public.f_cycle(f) is null and r.d2 - r.d1 + 1 > 31;
   src := case when public.f_cycle(f) is not null then f
               else f || jsonb_build_object('from', r.d1 - (rdays - 1), 'to', r.d2) end;
+  cap := public.top_n_cap(src);  -- the smallest top N of every run feeding the trend, look-back included
   return query
   with s as (select * from public.base_slots(src) b where b.slot <= cap),
   srch as (

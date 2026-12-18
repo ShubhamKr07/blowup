@@ -103,6 +103,56 @@ from (select row_number() over () as n, size
                         '400 ml', '45 ml', '50 g', '50 ml', '60 g', '75 g', '80 ml', '2 x 50 ml', '1 l', '1.5 kg',
                         'pack of 3', '2×50ML', ' 1 L ']) as size) s;
 
+-- Fixtures for the review fixes (no cycle, so they leave cycles and R alone). R = 7 while these checks run.
+-- July (trend window): tz-j1 (top N 2) one search on 1 July (P: kw1, PIN 900001, 3 slots); tz-j2 (top N 10) one search on
+-- 8 July (Q: kw2, PIN 900002, 3 slots). August (trend depth): tz-k1 (top N 2) on 3 August (U), tz-k2 (top N 10) on 5 August (V).
+-- October (like-for-like depth): tz-m-cur (top N 2) on 12 October, tz-m-prev (top N 10) on 2 October, the same two
+-- pairs (kw1 and kw2 at PIN 900001); kw1 has 3 or 4 slots per search, kw2 only 1.
+insert into public.runs (run_id, status, top_n, started_at, pushed_at) values
+  ('test-dash-j1', 'done', 2, '2020-07-01T09:00:00+05:30', '2020-07-02T00:00:00Z'),
+  ('test-dash-j2', 'done', 10, '2020-07-08T09:00:00+05:30', '2020-07-09T00:00:00Z'),
+  ('test-dash-k1', 'done', 2, '2020-08-03T09:00:00+05:30', '2020-08-04T00:00:00Z'),
+  ('test-dash-k2', 'done', 10, '2020-08-05T09:00:00+05:30', '2020-08-06T00:00:00Z'),
+  ('test-dash-m-cur', 'done', 2, '2020-10-12T09:00:00+05:30', '2020-10-13T00:00:00Z'),
+  ('test-dash-m-prev', 'done', 10, '2020-10-02T09:00:00+05:30', '2020-10-03T00:00:00Z'),
+  ('test-dash-n-cur', 'done', 10, '2020-11-12T09:00:00+05:30', '2020-11-13T00:00:00Z'),
+  ('test-dash-n-prev', 'done', 2, '2020-11-02T09:00:00+05:30', '2020-11-03T00:00:00Z');
+
+insert into public.results (run_id, observed_at, keyword, region, pin_code, category, slot, brand, size,
+                            selling_price_rs, mrp_rs, sponsored, merchant_store_id, merchant_type)
+select t.run_id, t.obs::timestamptz, t.kw, 'TzR1', t.pin, 'Tz C1', t.slot, t.brand, '50 ml', 100, 100, t.paid, 'tzs1', t.mtype
+from (values
+  ('test-dash-j1', '2020-07-01T10:00:00+05:30', 'tz kw1', '900001', 1, 'Tz Alpha', false, 'express'),
+  ('test-dash-j1', '2020-07-01T10:00:00+05:30', 'tz kw1', '900001', 2, 'Tz Beta', false, 'express'),
+  ('test-dash-j1', '2020-07-01T10:00:00+05:30', 'tz kw1', '900001', 3, 'Tz Gamma', false, 'express'),
+  ('test-dash-j2', '2020-07-08T10:00:00+05:30', 'tz kw2', '900002', 1, 'Tz Alpha', false, 'express'),
+  ('test-dash-j2', '2020-07-08T10:00:00+05:30', 'tz kw2', '900002', 2, 'Tz Alpha', false, 'express'),
+  ('test-dash-j2', '2020-07-08T10:00:00+05:30', 'tz kw2', '900002', 3, 'Tz Beta', false, 'express'),
+  ('test-dash-k1', '2020-08-03T10:00:00+05:30', 'tz kw1', '900001', 1, 'Tz Alpha', false, 'express'),
+  ('test-dash-k1', '2020-08-03T10:00:00+05:30', 'tz kw1', '900001', 2, 'Tz Beta', false, 'express'),
+  ('test-dash-k1', '2020-08-03T10:00:00+05:30', 'tz kw1', '900001', 3, 'Tz Gamma', false, 'express'),
+  ('test-dash-k2', '2020-08-05T10:00:00+05:30', 'tz kw2', '900002', 1, 'Tz Beta', false, 'express'),
+  ('test-dash-k2', '2020-08-05T10:00:00+05:30', 'tz kw2', '900002', 2, 'Tz Beta', false, 'express'),
+  ('test-dash-k2', '2020-08-05T10:00:00+05:30', 'tz kw2', '900002', 3, 'Tz Gamma', false, 'express'),
+  -- October, current (N = 2 in the run): slot 3 is paid and express but lies below the depth of the comparison.
+  ('test-dash-m-cur', '2020-10-12T10:00:00+05:30', 'tz kw1', '900001', 1, 'Tz Alpha', true, 'express'),
+  ('test-dash-m-cur', '2020-10-12T10:00:00+05:30', 'tz kw1', '900001', 2, 'Tz Beta', false, 'express'),
+  ('test-dash-m-cur', '2020-10-12T10:00:00+05:30', 'tz kw1', '900001', 3, 'Tz Gamma', true, 'express'),
+  ('test-dash-m-cur', '2020-10-12T10:00:00+05:30', 'tz kw2', '900001', 1, 'Tz Alpha', true, 'longtail'),
+  -- October, previous (N = 10): slots 3 and 4 are paid and not express; at depth 4 they would change the answer.
+  ('test-dash-m-prev', '2020-10-02T10:00:00+05:30', 'tz kw1', '900001', 1, 'Tz Alpha', false, 'longtail'),
+  ('test-dash-m-prev', '2020-10-02T10:00:00+05:30', 'tz kw1', '900001', 2, 'Tz Beta', false, 'express'),
+  ('test-dash-m-prev', '2020-10-02T10:00:00+05:30', 'tz kw1', '900001', 3, 'Tz Gamma', true, 'longtail'),
+  ('test-dash-m-prev', '2020-10-02T10:00:00+05:30', 'tz kw1', '900001', 4, 'Tz Gamma', true, 'longtail'),
+  ('test-dash-m-prev', '2020-10-02T10:00:00+05:30', 'tz kw2', '900001', 1, 'Tz Alpha', false, 'express'),
+  -- November, the other way round: current N = 10 (slot 3 paid), previous N = 2.
+  ('test-dash-n-cur', '2020-11-12T10:00:00+05:30', 'tz kw1', '900001', 1, 'Tz Alpha', false, 'express'),
+  ('test-dash-n-cur', '2020-11-12T10:00:00+05:30', 'tz kw1', '900001', 2, 'Tz Beta', false, 'express'),
+  ('test-dash-n-cur', '2020-11-12T10:00:00+05:30', 'tz kw1', '900001', 3, 'Tz Gamma', true, 'express'),
+  ('test-dash-n-prev', '2020-11-02T10:00:00+05:30', 'tz kw1', '900001', 1, 'Tz Alpha', false, 'express'),
+  ('test-dash-n-prev', '2020-11-02T10:00:00+05:30', 'tz kw1', '900001', 2, 'Tz Beta', false, 'express')
+) as t(run_id, obs, kw, pin, slot, brand, paid, mtype);
+
 -- brand_key (spec 4.2).
 do $$
 begin
@@ -507,6 +557,73 @@ begin
   assert (select data_as_of = timestamptz '2099-01-01T00:00:00Z' and latest_cycle = 902 from public.m_data_as_of()),
     'm_data_as_of: latest push and newest cycle';
   delete from public.runs where run_id = 'test-dash-asof';
+end $$;
+-- Review fixes. Like-for-like depth (spec 4.1): October 2020 (current, N = 2) against 1 to 10 October (N = 10). Both
+-- pairs (kw1, kw2 at PIN 900001) are matched; kw1 has slots 1 to 2 and kw2 slot 1 only, so keyword balance matters.
+-- Both sides keep slots 1 and 2 only. Paid: current kw1 1/2, kw2 1/1; previous kw1 0/2, kw2 0/1. Keyword mean 3/4 and 0,
+-- change 3/4 (pooled would be 2/3 and 0). Express: current kw1 2/2, kw2 0/1; previous kw1 1/2, kw2 1/1: means 1/2 and 3/4,
+-- change -1/4 (pooled 2/3 and 2/3, change 0). If the previous side kept its own N = 10 its paid mean would be 1/4
+-- (kw1 2/4) and express 5/8 (kw1 1/4), and the changes 1/2 and -1/8.
+do $$
+declare
+  k record;
+begin
+  select * into k from public.m_kpis('{"from": "2020-10-11", "to": "2020-10-20"}');
+  assert k.top_n = 2 and k.slots = 3 and k.matched_pairs = 2 and k.matched_keywords = 2 and k.current_pairs = 2,
+    'm_kpis depth: N is the current period''s, coverage 2 of 2';
+  assert pg_temp.near(k.paid_share, 0.75) and pg_temp.near(k.express_share, 0.5), 'm_kpis depth: headline shares at N = 2';
+  assert pg_temp.near(k.lfl_paid_share, 0.75) and pg_temp.near(k.lfl_paid_share_prev, 0)
+         and pg_temp.near(k.paid_share_change, 0.75), 'm_kpis depth: paid change on slots 1-2 on both sides, keyword mean';
+  assert pg_temp.near(k.lfl_express_share, 0.5) and pg_temp.near(k.lfl_express_share_prev, 0.75)
+         and pg_temp.near(k.express_share_change, -0.25), 'm_kpis depth: express change on slots 1-2 on both sides, keyword mean';
+  -- 11 to 20 November: current N = 10 (headline paid 1/3, top_n 10), previous N = 2, so the change is on slots 1-2:
+  -- current 0/2, previous 0/2, change 0 (at depth 10 the current side would read 1/3).
+  select * into k from public.m_kpis('{"from": "2020-11-11", "to": "2020-11-20"}');
+  assert k.top_n = 10 and pg_temp.near(k.paid_share, 1.0 / 3) and k.matched_pairs = 1, 'm_kpis depth: headline keeps N = 10';
+  assert pg_temp.near(k.lfl_paid_share, 0) and pg_temp.near(k.lfl_paid_share_prev, 0) and pg_temp.near(k.paid_share_change, 0),
+    'm_kpis depth: the smaller previous N also caps the current side';
+end $$;
+
+-- Trend depth (spec 4.1): N is the smallest top N of every run whose slots feed the trend, look-back included.
+-- 5 to 10 August: the point on the 5th reads U (top N 2, 3 August, in the look-back) and V (top N 10): N = 2.
+-- kw1 (U): Alpha 1/2, Beta 1/2; kw2 (V): Beta 2/2. Alpha (1/2 + 0)/2 = 1/4, Beta (1/2 + 1)/2 = 3/4, Gamma 0; 4 slots.
+-- 2 to 31 July: P (1 July) lies outside the range but inside the look-back, so N = 2 there as well.
+do $$
+declare
+  brands constant text[] := array['Tz Alpha', 'Tz Beta', 'Tz Gamma'];
+begin
+  assert (select count(*) = 3 and bool_and(keywords_covered = 2 and period_slots = 4 and period = date '2020-08-05')
+          from public.m_sos_trend('{"from": "2020-08-05", "to": "2020-08-10"}', brands)),
+    'm_sos_trend depth: the look-back run lowers N to 2';
+  assert (select pg_temp.near(sos, 0.25) from public.m_sos_trend('{"from": "2020-08-05", "to": "2020-08-10"}', brands)
+          where brand = 'Tz Alpha') and
+         (select pg_temp.near(sos, 0.75) from public.m_sos_trend('{"from": "2020-08-05", "to": "2020-08-10"}', brands)
+          where brand = 'Tz Beta') and
+         (select sos = 0 and slots = 0 from public.m_sos_trend('{"from": "2020-08-05", "to": "2020-08-10"}', brands)
+          where brand = 'Tz Gamma'), 'm_sos_trend depth: Alpha 1/4, Beta 3/4, Gamma 0 at N = 2';
+
+  -- Window edges, R = 7. From 1 July: points on the 1st (P) and the 8th (Q). The 8th reads 2 to 8 July: P (1 July,
+  -- exactly R days earlier) has dropped out, only Q (kw2, N = 2: Alpha 2/2) is read.
+  assert (select count(*) = 6 and min(period) = date '2020-07-01' and max(period) = date '2020-07-08'
+          from public.m_sos_trend('{"from": "2020-07-01", "to": "2020-07-31"}', brands)), 'July: points on the 1st and the 8th';
+  assert (select keywords_covered = 1 and period_slots = 2 and pg_temp.near(sos, 1) and slots = 2
+          from public.m_sos_trend('{"from": "2020-07-01", "to": "2020-07-31"}', brands)
+          where period = date '2020-07-08' and brand = 'Tz Alpha'), 'July 8: the reading of 1 July (R days earlier) is out of the window';
+  assert (select keywords_covered = 1 and period_slots = 2 and pg_temp.near(sos, 0.5)
+          from public.m_sos_trend('{"from": "2020-07-01", "to": "2020-07-31"}', brands)
+          where period = date '2020-07-01' and brand = 'Tz Beta'), 'July 1: P alone, N = 2';
+  -- First point at from = 8 July: the look-back starts 2 July (from - (R - 1)), so P (1 July = from - R) is neither read
+  -- nor lowers N. Q has 3 slots at N = 10: Alpha 2/3, Beta 1/3, Gamma 0.
+  assert (select count(*) = 3 and bool_and(period = date '2020-07-08' and keywords_covered = 1 and period_slots = 3)
+          from public.m_sos_trend('{"from": "2020-07-08", "to": "2020-07-31"}', brands)), 'July 8 from: P is outside the look-back';
+  assert (select pg_temp.near(sos, 2.0 / 3) from public.m_sos_trend('{"from": "2020-07-08", "to": "2020-07-31"}', brands)
+          where brand = 'Tz Alpha') and
+         (select pg_temp.near(sos, 1.0 / 3) from public.m_sos_trend('{"from": "2020-07-08", "to": "2020-07-31"}', brands)
+          where brand = 'Tz Beta'), 'July 8 from: Alpha 2/3, Beta 1/3 at N = 10';
+
+  -- A cycle longer than 31 days still gets one point per day (cycle 902: 10 February, 1 March, 1, 2, 3 and 12 April).
+  assert (select count(*) = 18 and count(distinct period) = 6 and min(period) = date '2020-02-10'
+          from public.m_sos_trend('{"cycle": 902}', brands)), 'm_sos_trend: a cycle over 31 days is daily, not weekly';
 end $$;
 -- >>> NEW CHECKS GO ABOVE THIS LINE <<<
 
