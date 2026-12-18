@@ -60,7 +60,13 @@ function filtersToQuery(state, tab) {
   return q.toString();
 }
 
-function queryToFilters(search, today) {
+// With a category picked the keyword menu lists only its keywords: a keyword from another category is dropped.
+function dropStaleKeyword(state, map) {
+  if (state.category && state.keyword && map && map[state.keyword] !== state.category) state.keyword = '';
+  return state;
+}
+
+function queryToFilters(search, today, keywordMap) {   // keywordMap (keyword -> category) is optional: known only after the menus load
   const q = new URLSearchParams(search);
   const state = defaultFilters(today);
   const p = q.get('p');
@@ -72,6 +78,7 @@ function queryToFilters(search, today) {
     Object.assign(state, { preset: p }, presetRange(p, today));
   }
   for (const [key, name] of Object.entries(QUERY_KEYS)) state[key] = q.get(name) || '';
+  dropStaleKeyword(state, keywordMap);
   const tab = q.get('tab');
   return { state, tab: TAB_IDS.includes(tab) ? tab : 'overview' };
 }
@@ -105,7 +112,7 @@ function contextText(s) {   // the filter context in every chart title
 
 const NF = new Intl.NumberFormat('en-IN');
 
-function fmtInt(n) { return n == null || Number.isNaN(Number(n)) ? '–' : NF.format(Math.round(Number(n))); }
+function fmtInt(n) { return n == null || n === '' || Number.isNaN(Number(n)) ? '–' : NF.format(Math.round(Number(n))); }
 function fmtPct(r) { return r == null || Number.isNaN(Number(r)) ? '–' : (Number(r) * 100).toFixed(1) + '%'; }
 function fmtRupee(n) { return n == null || Number.isNaN(Number(n)) ? '–' : '₹' + NF.format(Math.round(Number(n))); }
 function fmtNum(n) { return n == null || Number.isNaN(Number(n)) ? '–' : Number(n).toFixed(2); }
@@ -140,7 +147,10 @@ function fmtDelta(cur, prev, kind) {   // kind 'share': points; kind 'count': re
 // ---- comparison wording (spec 5.1 and 4.4a rule 3) ----
 
 function comparisonText(s) {   // "vs previous 7 days", or "cycle 12 vs cycle 11" for the cycle preset
-  if (s.preset === 'cycle') return s.cycle == null ? 'this cycle vs last cycle' : `cycle ${s.cycle} vs cycle ${s.cycle - 1}`;
+  if (s.preset === 'cycle') {
+    if (s.cycle == null) return 'this cycle vs last cycle';
+    return s.cycle === 0 ? 'cycle 0 (no previous cycle)' : `cycle ${s.cycle} vs cycle ${s.cycle - 1}`;
+  }
   const d = daysBetween(s.from, s.to);   // the previous period has the same number of days
   return `vs previous ${d} day${d === 1 ? '' : 's'}`;
 }
@@ -212,7 +222,7 @@ function errorText(err) {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { addDays, daysBetween, todayIndia, previousPeriod, presetRange, validateRange, defaultFilters,
+  module.exports = { addDays, daysBetween, todayIndia, previousPeriod, presetRange, validateRange, defaultFilters, dropStaleKeyword,
     filtersToQuery, queryToFilters, toRpcFilter, scopeFilter, fileTag, contextText, comparisonText, coverageText,
     headerComparison, lflDelta, keywordsForCategory, fmtInt, fmtPct, fmtRupee, fmtNum, fmtIndiaTime,
     formatCell, fmtDelta, foldTop, topBrands, csvText, classifyError, errorText, TAB_IDS, TAB_LABELS, PRESETS };
@@ -222,7 +232,7 @@ if (typeof module !== 'undefined') {
 
 if (typeof window !== 'undefined') {
   const Dash = window.Dash = { tabs: {}, charts: [], cache: new Map(), state: null, tab: 'overview', session: null,
-    role: null, member: false, client: null, token: 0 };
+    role: null, client: null, token: 0, lastRange: null };
   Object.assign(Dash, { addDays, daysBetween, previousPeriod, validateRange, toRpcFilter, scopeFilter, fileTag, contextText,
     comparisonText, coverageText, headerComparison, lflDelta, keywordsForCategory, fmtInt, fmtPct,
     fmtRupee, fmtNum, fmtIndiaTime, formatCell, fmtDelta, foldTop, topBrands, csvText, classifyError, errorText });
@@ -261,12 +271,14 @@ if (typeof window !== 'undefined') {
 
   // ---- chart cards: title with context, info icon, loading / empty / error states, Table toggle, CSV ----
 
+  // A card's own observer is disconnected when its chart is rebuilt; on a tab or filter change the cards are removed
+  // from the page with their chart boxes, so their observers have nothing left to watch.
   Dash.disposeCharts = () => { Dash.charts.forEach((c) => c.dispose()); Dash.charts = []; };
 
   // spec: {id, title, columns: [{key, label, fmt}], option?: (rows) => echarts option, height?: (rows) => px,
   //        withTable?: show the table under the chart, empty?: text, csvRows?: (rows) => rows}
   Dash.card = (parent, spec) => {
-    let rows = [], showTable = !spec.option, mine = 0;
+    let rows = [], showTable = !spec.option, mine = 0, chart = null, watcher = null;
     const def = window.METRIC_DEFS[spec.id] || '';
     const body = el('div', { className: 'body' });
     const defBox = el('p', { className: 'def', hidden: true }, def);
@@ -294,16 +306,24 @@ if (typeof window !== 'undefined') {
       return el('div', { className: 'scroll' }, el('table', {}, el('thead', {}, head), el('tbody', {}, trs)));
     }
 
+    function freeChart() {   // the Chart/Table toggle and a new show() rebuild the chart: release the old one first
+      if (watcher) watcher.disconnect();
+      if (chart) { chart.dispose(); Dash.charts = Dash.charts.filter((c) => c !== chart); }
+      chart = watcher = null;
+    }
+
     function draw() {
+      freeChart();
       body.replaceChildren();
       if (spec.option && !showTable) {
         const chartBox = el('div', { className: 'chart' });
         chartBox.style.height = (spec.height ? spec.height(rows) : 320) + 'px';
         body.append(chartBox);
-        const chart = window.echarts.init(chartBox, null, { renderer: 'canvas' });
-        chart.setOption(spec.option(rows));
-        Dash.charts.push(chart);
-        new ResizeObserver(() => chart.resize()).observe(chartBox);
+        const c = chart = window.echarts.init(chartBox, null, { renderer: 'canvas' });
+        c.setOption(spec.option(rows));
+        Dash.charts.push(c);
+        watcher = new ResizeObserver(() => c.resize());
+        watcher.observe(chartBox);
         if (spec.withTable) body.append(tableEl(rows));
       } else {
         body.append(tableEl(rows));
@@ -316,6 +336,7 @@ if (typeof window !== 'undefined') {
       async show(promise) {
         const run = ++mine;
         csv.hidden = true;
+        freeChart();
         message('Loading…', 'loading');
         try {
           const result = await promise;
@@ -365,11 +386,16 @@ if (typeof window !== 'undefined') {
     const email = $('#login-email').value.trim().toLowerCase();
     if (!email) { $('#login-note').textContent = 'Type your email first.'; return; }
     $('#login-note').textContent = 'Sending…';
+    $('#send-link').disabled = true;
+    let error;
+    try {
+      ({ error } = await Dash.client.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname } }));
+    } catch (e) { error = e; }
+    $('#send-link').disabled = false;
+    if (error) { $('#login-note').textContent = errorText(error); return; }
     localStorage.setItem('dash.return', location.search);   // the link may open in another tab: keep the filters
-    const { error } = await Dash.client.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname } });
-    if (error) { $('#login-note').textContent = error.message; return; }
     $('#login-note').textContent = 'Check your email: click the link, or type the 6-digit code below.';
-    $('#login-code-row').hidden = false;
+    $('#code-form').hidden = false;
   }
 
   async function verifyCode() {
@@ -386,9 +412,8 @@ if (typeof window !== 'undefined') {
     const { data, error } = await Dash.client.from('team').select('email, role');
     if (error) throw error;
     const me = (data || []).find((r) => r.email === Dash.session.user.email.toLowerCase());
-    Dash.member = Boolean(me);
     Dash.role = me ? me.role : null;
-    $('#banner').hidden = Dash.member;
+    $('#banner').hidden = Boolean(me);
     $('#banner').textContent = 'Your email is not on the team; ask an admin.';
   }
   Dash.loadRole = loadRole;
@@ -422,31 +447,52 @@ if (typeof window !== 'undefined') {
 
   async function renderOptions() {
     const s = Dash.state, token = Dash.token;
-    try {
-      const [[o], sos] = await Promise.all([Dash.rpcCached('m_filter_options', { f: scopeFilter(s) }), Dash.getSos()]);
-      if (token !== Dash.token || !o) return;
+    const note = $('#filters-note');
+    note.textContent = '';
+    const [opts, sos] = await Promise.allSettled([Dash.rpcCached('m_filter_options', { f: scopeFilter(s) }), Dash.getSos()]);
+    if (token !== Dash.token) return;
+    if (opts.status === 'rejected' || sos.status === 'rejected') {
+      const bad = [opts, sos].find((r) => r.status === 'rejected').reason;
+      if (classifyError(bad) === 'auth') return Dash.sessionLost();
+      if (opts.status === 'rejected') note.textContent = 'Filter menus could not load: ' + errorText(opts.reason);
+    }
+    if (opts.status === 'fulfilled' && opts.value[0]) {
+      const o = opts.value[0];
       Dash.keywordCategories = o.keyword_categories || {};
+      const before = s.keyword;
+      dropStaleKeyword(s, Dash.keywordCategories);
+      if (before && !s.keyword) return Dash.refresh();   // a stale keyword from the URL: reload without it
       fillSelect($('#f-region'), o.regions, s.region, 'All regions');
       fillSelect($('#f-pin'), o.pins, s.pin, 'All PINs');
       fillSelect($('#f-category'), o.categories, s.category, 'All categories');
       fillSelect($('#f-keyword'), keywordsForCategory(Dash.keywordCategories, s.category), s.keyword, 'All keywords');
       fillSelect($('#f-store'), o.merchant_types, s.store, 'All store types');
-      fillSelect($('#f-highlight'), sos.map((r) => r.brand).sort((a, b) => a.localeCompare(b)), s.highlight, 'Highlight a brand');
-    } catch (err) {
-      if (token === Dash.token && classifyError(err) === 'auth') Dash.sessionLost();
     }
+    fillSelect($('#f-highlight'), sos.status === 'fulfilled' ? sos.value.map((r) => r.brand).sort((a, b) => a.localeCompare(b)) : [],
+      s.highlight, 'Highlight a brand');
   }
 
   function syncUrl() {
     history.replaceState(null, '', location.pathname + '?' + filtersToQuery(Dash.state, Dash.tab));
   }
 
-  function renderTabs() {
+  function renderTabs() {   // buttons are rebuilt only when the set of tabs changes, so keyboard focus survives a switch
     const ids = TAB_IDS.filter((id) => id !== 'admin' || Dash.role === 'admin');
     if (!ids.includes(Dash.tab)) Dash.tab = 'overview';
-    $('#tabs').replaceChildren(...ids.map((id) => el('button', { type: 'button', textContent: TAB_LABELS[id], role: 'tab',
-      className: id === Dash.tab ? 'active' : '', ariaSelected: String(id === Dash.tab),
-      onclick: () => { Dash.tab = id; syncUrl(); renderTabs(); renderPanel(); } })));
+    const nav = $('#tabs');
+    if (nav.children.length !== ids.length || ids.some((id, i) => nav.children[i].dataset.tab !== id)) {
+      nav.replaceChildren(...ids.map((id) => {
+        const b = el('button', { type: 'button', textContent: TAB_LABELS[id],
+          onclick: () => { Dash.tab = id; syncUrl(); renderTabs(); renderPanel(); } });
+        b.dataset.tab = id;
+        return b;
+      }));
+    }
+    for (const b of nav.children) {
+      const on = b.dataset.tab === Dash.tab;
+      b.classList.toggle('active', on);
+      if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    }
   }
 
   function renderPanel() {
@@ -475,6 +521,9 @@ if (typeof window !== 'undefined') {
       } catch (err) {
         if (token !== Dash.token) return;
         if (classifyError(err) === 'auth') return Dash.sessionLost();
+        Dash.disposeCharts();   // no stale numbers under the new filter
+        $('#panel').replaceChildren(el('p', { className: 'state error', textContent: errorText(err) }));
+        $('#range-note').textContent = errorText(err);
         $('#asof').textContent = errorText(err);
         return;
       }
@@ -485,14 +534,18 @@ if (typeof window !== 'undefined') {
         return;
       }
     }
+    renderPanel();
+    if (Dash.state.preset === 'custom' && validateRange(Dash.state.from, Dash.state.to)) return;   // nothing valid to fetch yet
     renderHeader();
     renderOptions();
-    renderPanel();
   };
 
   function syncControls() {
     const s = Dash.state;
-    document.querySelectorAll('#presets button').forEach((b) => b.classList.toggle('active', b.dataset.preset === s.preset));
+    document.querySelectorAll('#presets button').forEach((b) => {
+      b.classList.toggle('active', b.dataset.preset === s.preset);
+      b.setAttribute('aria-pressed', String(b.dataset.preset === s.preset));
+    });
     $('#custom').hidden = s.preset !== 'custom';
     $('#range-note').textContent = '';
     $('#f-from').value = s.from;
@@ -500,19 +553,19 @@ if (typeof window !== 'undefined') {
   }
 
   function setPreset(preset) {
-    const today = Dash.today();
-    if (preset === 'custom') Object.assign(Dash.state, { preset, cycle: null });
+    const today = todayIndia();
+    if (Dash.state.from) Dash.lastRange = { from: Dash.state.from, to: Dash.state.to };   // the last real date range
+    if (preset === 'custom') Object.assign(Dash.state, { preset, cycle: null }, Dash.state.from ? {} : Dash.lastRange || { from: addDays(today, -6), to: today });
     else if (preset === 'cycle') Object.assign(Dash.state, { preset, from: '', to: '', cycle: null });
     else Object.assign(Dash.state, { preset, cycle: null }, presetRange(preset, today));
     Dash.refresh();
   }
-  Dash.today = () => todayIndia();
 
   function wireFilters() {
     $('#presets').replaceChildren(...[['7', '7 days'], ['30', '30 days'], ['90', '90 days'], ['all', 'All'],
       ['cycle', 'This cycle vs last cycle'], ['custom', 'Custom']]
       .map(([p, label]) => {
-        const b = el('button', { type: 'button', textContent: label, onclick: () => setPreset(p) });
+        const b = el('button', { type: 'button', textContent: label, ariaPressed: 'false', onclick: () => setPreset(p) });
         b.dataset.preset = p;
         return b;
       }));
@@ -525,8 +578,7 @@ if (typeof window !== 'undefined') {
       $('#' + id).onchange = (e) => {
         Dash.state[key] = e.target.value;
         // With a category picked, the keyword menu lists only its keywords: drop a keyword from another category.
-        const map = Dash.keywordCategories || {};
-        if (key === 'category' && Dash.state.category && Dash.state.keyword && map[Dash.state.keyword] !== Dash.state.category) Dash.state.keyword = '';
+        if (key === 'category') dropStaleKeyword(Dash.state, Dash.keywordCategories || {});
         Dash.refresh();
       };
     }
@@ -560,8 +612,8 @@ if (typeof window !== 'undefined') {
     const cfg = window.DASHBOARD_CONFIG;
     Dash.client = window.supabase.createClient(cfg.SUPABASE_URL, cfg.PUBLISHABLE_KEY,
       { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
-    $('#send-link').onclick = sendLink;
-    $('#verify-code').onclick = verifyCode;
+    $('#email-form').onsubmit = (e) => { e.preventDefault(); sendLink(); };
+    $('#code-form').onsubmit = (e) => { e.preventDefault(); verifyCode(); };
     $('#sign-out').onclick = () => { Dash.manualSignOut = true; Dash.client.auth.signOut(); };
     wireFilters();
     Dash.entered = false;

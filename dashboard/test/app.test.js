@@ -181,3 +181,33 @@ test('error classes', () => {
   assert.match(A.errorText(new TypeError('Failed to fetch')), /^Database is paused or unreachable/);
   assert.equal(A.errorText({ message: 'The date range is longer than 366 days.' }), 'The date range is longer than 366 days.');
 });
+
+// ---- Task 6 review fixes ----
+
+test('METRIC_DEFS has exactly the 16 metric ids of spec 4.5', () => {
+  const { METRIC_DEFS } = require('../metrics.js');
+  assert.deepEqual(Object.keys(METRIC_DEFS).sort(), ['ad_intensity_by_region', 'ad_pressure_by_keyword', 'brand_pack_size',
+    'dark_store_mix', 'discount_by_brand', 'explore', 'kpis', 'organic_vs_paid', 'pack_size', 'paid_by_brand', 'price_index',
+    'promotion_mix', 'sos_by_brand', 'sos_by_region', 'sos_trend', 'stores_by_pin']);
+  for (const v of Object.values(METRIC_DEFS)) assert.ok(v.length > 20);
+});
+
+test('a URL keyword outside the URL category is dropped on load', () => {
+  const map = { shampoo: 'Hair', 'face wash': 'Skin' };
+  const st = (q) => A.queryToFilters(q, TODAY, map).state;
+  assert.equal(st('?cat=Hair&kw=face+wash').keyword, '');
+  assert.equal(st('?cat=Hair&kw=shampoo').keyword, 'shampoo');
+  assert.equal(st('?kw=face+wash').keyword, 'face wash');   // no category: nothing to contradict
+  assert.equal(A.queryToFilters('?cat=Hair&kw=face+wash', TODAY).state.keyword, 'face wash');   // map unknown yet
+  assert.equal(A.dropStaleKeyword({ category: 'Hair', keyword: 'face wash' }, map).keyword, '');
+});
+
+test('fmtInt of empty, null and undefined is a dash', () => {
+  for (const v of ['', null, undefined]) assert.equal(A.fmtInt(v), '–');
+  assert.equal(A.fmtInt(0), '0');
+});
+
+test('comparisonText at cycle 0 has no previous cycle', () => {
+  const d = A.defaultFilters(TODAY);
+  assert.equal(A.comparisonText({ ...d, preset: 'cycle', cycle: 0 }), 'cycle 0 (no previous cycle)');
+});

@@ -10,12 +10,14 @@
   <section id="login" hidden>
     <h1>BlowUp market dashboard</h1>
     <p>Invite only. Type your email and we send you a sign-in link and a 6-digit code.</p>
-    <label>Email <input id="login-email" type="email" autocomplete="email" placeholder="you@example.com"></label>
-    <button id="send-link" type="button">Send link</button>
-    <div id="login-code-row" hidden>
+    <form id="email-form">
+      <label>Email <input id="login-email" type="email" autocomplete="email" placeholder="you@example.com"></label>
+      <button id="send-link" type="submit">Send link</button>
+    </form>
+    <form id="code-form" hidden>
       <label>6-digit code <input id="login-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label>
-      <button id="verify-code" type="button">Sign in</button>
-    </div>
+      <button id="verify-code" type="submit">Sign in</button>
+    </form>
     <p id="login-note" role="status"></p>
   </section>
 
@@ -39,8 +41,9 @@
       <select id="f-store" aria-label="Store type"></select>
       <select id="f-highlight" aria-label="Highlight brand"></select>
     </section>
+    <p id="filters-note" class="note" role="status"></p>
     <p id="range-note" class="state error" role="alert"></p>
-    <nav id="tabs" class="tabs" role="tablist"></nav>
+    <nav id="tabs" class="tabs" aria-label="Sections"></nav>
     <main id="panel"></main>
   </div>
 
