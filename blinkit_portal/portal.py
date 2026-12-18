@@ -13,7 +13,9 @@ import json
 import math
 import os
 import re
+import secrets
 import shlex
+import signal
 import statistics
 import subprocess
 import sys
@@ -41,6 +43,12 @@ SWEEP_SCRIPT = SCRIPT.parent / "scheduled_sweep.py"
 SWEEP_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}_\d{6}|all)\.(csv|json)$")
 PUSH_LOCK = threading.Lock()  # one portal push at a time
 DEFAULT_PACE = 1.25  # minutes per Blinkit request until 3 runs have shown the real pace
+QUICK_TIMEOUT = 300  # seconds a quick check may run (the same limit as POST /run)
+QUICK_POLL = 0.5     # seconds between looks at a running quick check
+QUICK_GRACE = 3.0    # seconds a cancelled quick check gets after SIGTERM before SIGKILL
+QUICK_LOCK = threading.RLock()  # the job record is changed under this lock
+QUICK_ID_RE = re.compile(r"^[0-9a-f]{12}$")
+QUICK_PROCS = {}  # job id -> Popen, for the job this portal process started (a picked-up job has none)
 
 PAGE = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Blinkit search runner</title>
@@ -283,6 +291,27 @@ loadSched();
 </script></body></html>"""
 
 
+def output_files(query, started):
+    """The files the script wrote for this query since `started`."""
+    safe = query.replace(" ", "_")
+    candidates = [f"response_{safe}.json", f"response_{safe}.txt",
+                  f"response_{safe}_all_pages.json", f"response_{safe}_all_pages.csv"]
+    return [n for n in candidates
+            if FILE_RE.match(n) and (OUT_DIR / n).is_file() and (OUT_DIR / n).stat().st_mtime >= started - 1]
+
+
+def run_result(argv, query, started, code, output, elapsed):
+    """The reply of POST /run, and the `result` of a finished quick check."""
+    files = output_files(query, started)
+    rows = []
+    csv_name = f"response_{query.replace(' ', '_')}_all_pages.csv"
+    if csv_name in files:
+        with open(OUT_DIR / csv_name, encoding="utf-8-sig", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+    return {"rows": rows, "returncode": code, "elapsed": elapsed, "output": output,
+            "command": shlex.join(argv[1:]), "files": files}
+
+
 def build_argv(data):
     """Validate form data and return the script argv. Raises ValueError on bad input."""
     s = lambda k: str(data.get(k) or "").strip()
@@ -365,6 +394,146 @@ def estimate(config, lists, pace):
             "empty": terms == 0 or pins == 0, "delay_max": delay}
 
 
+# ---- quick check: one search in the background, one at a time ----------------------------------------------------
+# The job lives in scrape/sweeps/quick_job.json (and its output in quick_<id>.log), so a portal restart can pick it up.
+
+def quick_path():
+    return sweep.DIR / "quick_job.json"
+
+
+def quick_load():
+    return sweep.read_json(quick_path(), None)
+
+
+def job_alive(job):
+    """True while the job's leader process runs our script (the script's name guards against a reused PID)."""
+    try:
+        out = subprocess.run(["ps", "-o", "command=", "-p", str(job["pid"])], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired, KeyError):
+        return False
+    return job.get("script", "\0") in out
+
+
+def group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+    except (ProcessLookupError, PermissionError):  # macOS answers "not permitted" for a group of only zombies
+        return False
+    return True
+
+
+def kill_group(pgid, proc=None):
+    """SIGTERM the whole process group, SIGKILL what is left after QUICK_GRACE seconds, and reap the leader."""
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return
+    end = time.time() + QUICK_GRACE
+    while time.time() < end:
+        if proc is not None:
+            proc.poll()  # a finished leader is a zombie, and a zombie keeps its group alive, until it is reaped
+        if not group_alive(pgid):
+            return
+        time.sleep(0.05)
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    if proc is not None:
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def quick_finish(job_id, state=None, returncode=None):
+    """Record how a running job ended, once. Without a state: done when the exit code is 0 (or, when the code is
+    unknown after a restart, when the script left an output file), else failed. Returns the job record."""
+    with QUICK_LOCK:
+        job = quick_load()
+        if not job or job["id"] != job_id or job["state"] != "running":
+            return job
+        if state is None:
+            ok = returncode == 0 if returncode is not None else bool(output_files(job["query"], job["started"]))
+            state = "done" if ok else "failed"
+        job.update(state=state, ended=time.time(), returncode=returncode)
+        sweep.write_json(quick_path(), job)
+        QUICK_PROCS.pop(job_id, None)
+        return job
+
+
+def quick_refresh():
+    """The job record, after noticing a running job whose process has ended."""
+    with QUICK_LOCK:
+        job = quick_load()
+        if job and job["state"] == "running":
+            proc = QUICK_PROCS.get(job["id"])
+            code = proc.poll() if proc is not None else None
+            if code is not None or (proc is None and not job_alive(job)):
+                job = quick_finish(job["id"], returncode=code)
+        return job
+
+
+def quick_monitor(job_id):
+    """Watch one job until it ends or runs past QUICK_TIMEOUT."""
+    proc = QUICK_PROCS.get(job_id)
+    while True:
+        job = quick_load()
+        if not job or job["id"] != job_id or job["state"] != "running":
+            return
+        if time.time() - job["started"] > QUICK_TIMEOUT:
+            with open(sweep.DIR / job["log"], "ab") as fh:  # the note first: a reader of "failed" must find it
+                fh.write(f"\n[Timed out after {QUICK_TIMEOUT}s]\n".encode())
+            quick_finish(job_id, state="failed")
+            kill_group(job["pgid"], proc)
+            return
+        quick_refresh()
+        time.sleep(QUICK_POLL)
+
+
+def quick_start(argv, query):
+    """Start the search and return the job record, or None while another quick check is running."""
+    with QUICK_LOCK:
+        job = quick_refresh()
+        if job and job["state"] == "running":
+            return None
+        if job:
+            (sweep.DIR / job["log"]).unlink(missing_ok=True)  # only the latest check's output is kept
+        job_id = secrets.token_hex(6)
+        sweep.DIR.mkdir(parents=True, exist_ok=True)
+        with open(sweep.DIR / f"quick_{job_id}.log", "wb") as out:
+            proc = subprocess.Popen(argv, cwd=OUT_DIR, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        job = {"id": job_id, "pid": proc.pid, "pgid": os.getpgid(proc.pid), "script": str(SCRIPT), "query": query,
+               "argv": argv, "started": time.time(), "ended": None, "state": "running", "returncode": None,
+               "log": f"quick_{job_id}.log"}
+        sweep.write_json(quick_path(), job)
+        QUICK_PROCS[job_id] = proc
+    threading.Thread(target=quick_monitor, args=(job_id,), daemon=True).start()
+    return job
+
+
+def quick_public(job, with_result=False):
+    """What the page may see of a job; a finished one carries `result`, the same shape /run replies with."""
+    if not job:
+        return None
+    out = {"id": job["id"], "state": job["state"], "query": job["query"],
+           "elapsed": round((job["ended"] or time.time()) - job["started"], 1)}
+    if with_result and job["state"] != "running":
+        try:
+            output = (sweep.DIR / job["log"]).read_text(encoding="utf-8", errors="replace")[-200_000:]
+        except OSError:
+            output = ""
+        out["result"] = run_result(job["argv"], job["query"], job["started"], job["returncode"], output, out["elapsed"])
+    return out
+
+
+def quick_resume():
+    """On portal start: a job still running is watched again (and can be cancelled); one that ended is recorded."""
+    job = quick_refresh()
+    if job and job["state"] == "running":
+        threading.Thread(target=quick_monitor, args=(job["id"],), daemon=True).start()
+
+
 def schedule_payload(lists_error=""):
     lists = None
     try:
@@ -390,6 +559,7 @@ def schedule_payload(lists_error=""):
         "running": running, "tripped": state.get("tripped"), "pause_until": pause,
         "requests_today": state.get("requests", {}).get(t.date().isoformat(), 0),
         "plan": plan, "pace_min_per_request": pace, "estimate": estimate(cfg, lists, pace) if lists else None,
+        "quick": quick_public(quick_refresh()),
         "runs": [{**r, "pushed": r["run_id"] in pushed, "files_missing": r["run_id"] in missing}
                  for r in recent_runs()],
     }
@@ -437,6 +607,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, json.dumps(schedule_payload()))
         if self.path.startswith("/sweeps/"):
             return self.send_sweep(unquote(self.path[len("/sweeps/"):]))
+        m = re.fullmatch(r"/quick/([0-9a-f]{12})", self.path)
+        if m:
+            job = quick_refresh()
+            if job and job["id"] == m.group(1):
+                return self.send(200, json.dumps(quick_public(job, with_result=True)))
         self.send(404, json.dumps({"error": "Not found"}))
 
     def send_sweep(self, name):
@@ -470,7 +645,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(415, json.dumps({"error": "Send JSON (Content-Type: application/json)."}))
         routes = {"/run": self.post_run, "/schedule": self.post_schedule, "/schedule/run": self.post_schedule_run,
                   "/schedule/resume": self.post_resume, "/schedule/reload": self.post_reload,
-                  "/schedule/push": self.post_push, "/schedule/stop": self.post_stop}
+                  "/schedule/push": self.post_push, "/schedule/stop": self.post_stop,
+                  "/quick": self.post_quick}
+        cancel = re.fullmatch(r"/quick/([0-9a-f]{12})/cancel", self.path)
+        if cancel:
+            return self.post_quick_cancel(cancel.group(1))
         if self.path not in routes:
             return self.send(404, json.dumps({"error": "Not found"}))
         try:
@@ -494,23 +673,37 @@ class Handler(BaseHTTPRequestHandler):
             code = -1
             output = (partial.decode(errors="replace") if isinstance(partial, bytes) else partial) + "\n[Timed out after 300s]"
 
-        safe = query.replace(" ", "_")
-        candidates = [f"response_{safe}.json", f"response_{safe}.txt",
-                      f"response_{safe}_all_pages.json", f"response_{safe}_all_pages.csv"]
-        files = [n for n in candidates
-                 if FILE_RE.match(n) and (OUT_DIR / n).is_file() and (OUT_DIR / n).stat().st_mtime >= started - 1]
-        rows = []
-        if f"response_{safe}_all_pages.csv" in files:
-            with open(OUT_DIR / f"response_{safe}_all_pages.csv", encoding="utf-8-sig", newline="") as fh:
-                rows = list(csv.DictReader(fh))
-        self.send(200, json.dumps({
-            "rows": rows,
-            "returncode": code,
-            "elapsed": round(time.time() - started, 1),
-            "output": output,
-            "command": shlex.join(argv[1:]),
-            "files": files,
-        }))
+        self.send(200, json.dumps(run_result(argv, query, started, code, output, round(time.time() - started, 1))))
+
+    def post_quick(self, data):
+        """Start a one-off search in the background (same inputs and checks as /run); poll GET /quick/<id>."""
+        data = data if isinstance(data, dict) else {}
+        raw = data.get("max_pages")
+        try:
+            pages = 1 if raw is None or raw == "" else int(str(raw).strip())
+            if not 1 <= pages <= 5:
+                raise ValueError
+        except ValueError:
+            return self.send(400, json.dumps({"error": "Results pages must be a whole number from 1 to 5."}))
+        try:
+            argv, query = build_argv({**data, "max_pages": pages})
+        except ValueError as exc:
+            return self.send(400, json.dumps({"error": str(exc)}))
+        job = quick_start(argv, query)
+        if job is None:
+            return self.send(409, json.dumps({"error": "A quick check is already running."}))
+        self.send(200, json.dumps(quick_public(job)))
+
+    def post_quick_cancel(self, job_id):
+        job = quick_refresh()
+        if not job or job["id"] != job_id:
+            return self.send(404, json.dumps({"error": "Not found"}))
+        if job["state"] != "running":
+            return self.send(409, json.dumps({"error": "That quick check is not running."}))
+        proc = QUICK_PROCS.get(job_id)
+        quick_finish(job_id, state="cancelled")
+        kill_group(job["pgid"], proc)
+        self.send(200, json.dumps(quick_public(quick_load(), with_result=True)))
 
     def post_schedule(self, data):
         try:
@@ -528,12 +721,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(409, json.dumps({"error": "The breaker has tripped. Press Resume first."}))
         if sweep.lock_holder() is not None:
             return self.send(409, json.dumps({"error": "A run is already in progress."}))
+        estimate_now = schedule_payload()["estimate"]  # before the start: a failure here must not follow a started run
         sweep.DIR.mkdir(parents=True, exist_ok=True)
         with open(sweep.DIR / "sweep.log", "a", encoding="utf-8") as out:
             proc = subprocess.Popen([PYTHON, str(SWEEP_SCRIPT), "--now"], cwd=OUT_DIR, stdout=out,
                                     stderr=subprocess.STDOUT, start_new_session=True)
         threading.Thread(target=proc.wait, daemon=True).start()  # reap it when it ends
-        self.send(200, json.dumps({"started": True, "estimate": schedule_payload()["estimate"]}))
+        self.send(200, json.dumps({"started": True, "estimate": estimate_now}))
 
     def post_stop(self, data):
         """Ask the running sweep to stop before its next search. The request names the run that holds run.lock."""
@@ -690,11 +884,155 @@ def _t_schedule_run(root):
         code, d = srv.call("POST", "/schedule/run", {})
         assert code == 200 and d["started"] is True and d["estimate"]["requests"] == 5
         assert _wait(lambda: "sweep stand-in ['--now']" in (sweep.DIR / "sweep.log").read_text(encoding="utf-8"))
+        # the reply is built before the run starts: if that fails, no run was started
+        global schedule_payload
+        real, log_before = schedule_payload, (sweep.DIR / "sweep.log").read_text(encoding="utf-8")
+        schedule_payload = lambda *a, **k: 1 / 0
+        try:
+            srv.call("POST", "/schedule/run", {})
+        except (http.client.HTTPException, OSError):
+            pass
+        finally:
+            schedule_payload = real
+        time.sleep(0.5)
+        assert (sweep.DIR / "sweep.log").read_text(encoding="utf-8") == log_before
         lock = sweep.take_lock("2026-01-05_090000")
         assert srv.call("POST", "/schedule/run", {})[0] == 409                  # a run is going
         lock.close()
         sweep.update_state(tripped={"at": "2026-01-05T09:00:00+05:30", "error": "x"})
         assert srv.call("POST", "/schedule/run", {})[0] == 409                  # the breaker has tripped
+
+
+def _t_run_unchanged(root):
+    """POST /run keeps its blocking behaviour and reply shape."""
+    with _Server() as srv:
+        code, d = srv.call("POST", "/run", {"query": "fast", "max_pages": "1"})
+        assert code == 200 and list(d) == ["rows", "returncode", "elapsed", "output", "command", "files"]
+        assert d["returncode"] == 0 and d["files"] == ["response_fast_all_pages.csv"] and "stand-in fast 1" in d["output"]
+        assert [r["Product"] for r in d["rows"]] == ["Thing", "Other"] and d["command"].endswith("fast --max-pages 1")
+        code, d = srv.call("POST", "/run", {"query": "bad"})
+        assert code == 200 and d["returncode"] == 3 and d["files"] == [] and d["rows"] == []
+        assert srv.call("POST", "/run", {"query": ""})[0] == 400
+        assert srv.call("POST", "/run", {"query": "x", "pin_code": "12"})[0] == 400
+        assert srv.call("POST", "/run", {"query": "x"}, ctype="text/plain")[0] == 415
+
+
+def _t_quick(root):
+    sweep.write_json(sweep.DIR / "lists.json", FAKE_LISTS)
+    with _Server() as srv:
+        assert srv.call("GET", "/quick/0123456789ab")[0] == 404 and srv.call("GET", "/quick/nope")[0] == 404
+        assert srv.call("POST", "/quick", {"query": ""})[0] == 400                      # same checks as /run
+        assert srv.call("POST", "/quick", {"query": "fast", "pin_code": "12"})[0] == 400
+        # a finished check: started at once, polled, result in the /run shape
+        code, job = srv.call("POST", "/quick", {"query": "fast", "max_pages": 1, "pin_code": "110001"})
+        assert code == 200 and job["state"] == "running" and re.fullmatch(r"[0-9a-f]{12}", job["id"])
+        record = json.loads((sweep.DIR / "quick_job.json").read_text(encoding="utf-8"))
+        assert record["id"] == job["id"] and record["pgid"] == record["pid"] and record["log"] == f"quick_{job['id']}.log"
+        assert "--pin-code" in record["argv"] and record["state"] in ("running", "done")
+        assert _wait(lambda: srv.call("GET", f"/quick/{job['id']}")[1]["state"] != "running")
+        code, d = srv.call("GET", f"/quick/{job['id']}")
+        assert d["state"] == "done" and d["result"]["returncode"] == 0 and len(d["result"]["rows"]) == 2
+        assert "stand-in fast 1" in d["result"]["output"] and d["result"]["files"] == ["response_fast_all_pages.csv"]
+        assert json.loads((sweep.DIR / "quick_job.json").read_text(encoding="utf-8"))["state"] == "done"
+        assert srv.call("GET", "/schedule")[1]["quick"]["state"] == "done"
+        assert srv.call("POST", f"/quick/{job['id']}/cancel", {})[0] == 409            # not running any more
+        # results pages: default 1, 1 to 5 accepted, anything else refused with a plain message
+        assert d["result"]["command"].endswith("--max-pages 1 --pin-code 110001")
+        for bad_pages in (0, 6, "x", "2.5", -1, True):
+            code, err = srv.call("POST", "/quick", {"query": "fast", "max_pages": bad_pages})
+            assert code == 400 and err == {"error": "Results pages must be a whole number from 1 to 5."}, bad_pages
+        code, five = srv.call("POST", "/quick", {"query": "fast", "max_pages": "5"})
+        assert code == 200 and _wait(lambda: srv.call("GET", f"/quick/{five['id']}")[1]["state"] != "running")
+        assert "stand-in fast 5" in srv.call("GET", f"/quick/{five['id']}")[1]["result"]["output"]
+        code, dflt = srv.call("POST", "/quick", {"query": "fast"})                   # no max_pages: 1, not /run's 5
+        assert code == 200 and _wait(lambda: srv.call("GET", f"/quick/{dflt['id']}")[1]["state"] != "running")
+        assert "stand-in fast 1" in srv.call("GET", f"/quick/{dflt['id']}")[1]["result"]["output"]
+        # a script that fails: failed, with its output
+        code, bad = srv.call("POST", "/quick", {"query": "bad"})
+        assert _wait(lambda: srv.call("GET", f"/quick/{bad['id']}")[1]["state"] != "running")
+        d = srv.call("GET", f"/quick/{bad['id']}")[1]
+        assert d["state"] == "failed" and d["result"]["returncode"] == 3 and "stand-in bad" in d["result"]["output"]
+        assert not (sweep.DIR / f"quick_{job['id']}.log").exists()                      # only the latest output is kept
+        # one at a time; Cancel ends the whole process group, children included
+        code, tree = srv.call("POST", "/quick", {"query": "tree"})
+        assert code == 200
+        assert srv.call("POST", "/quick", {"query": "fast"}) == (409, {"error": "A quick check is already running."})
+        assert srv.call("GET", "/schedule")[1]["quick"]["state"] == "running"
+        assert _wait(lambda: (root / "grandchild.pid").exists())
+        time.sleep(0.2)
+        grandchild = int((root / "grandchild.pid").read_text(encoding="utf-8"))
+        pgid = json.loads((sweep.DIR / "quick_job.json").read_text(encoding="utf-8"))["pgid"]
+        os.kill(grandchild, 0)                                                          # alive, in the job's group
+        assert os.getpgid(grandchild) == pgid and pgid != os.getpgid(0)
+        code, d = srv.call("POST", f"/quick/{tree['id']}/cancel", {})
+        assert code == 200 and d["state"] == "cancelled" and "stand-in tree" in d["result"]["output"]
+        assert _wait(lambda: not group_alive(pgid), 5)                                  # leader and grandchild are gone
+        try:
+            os.kill(grandchild, 0)
+        except ProcessLookupError:
+            pass
+        else:
+            raise AssertionError("the grandchild survived Cancel")
+        assert srv.call("GET", f"/quick/{tree['id']}")[1]["state"] == "cancelled"       # the monitor did not overwrite it
+        assert srv.call("POST", "/quick", {"query": "fast"})[0] == 200                  # free again
+        assert _wait(lambda: srv.call("GET", "/schedule")[1]["quick"]["state"] == "done")
+
+
+def _t_quick_timeout(root):
+    global QUICK_TIMEOUT, QUICK_POLL
+    old = QUICK_TIMEOUT, QUICK_POLL
+    QUICK_TIMEOUT, QUICK_POLL = 1, 0.1
+    try:
+        with _Server() as srv:
+            code, job = srv.call("POST", "/quick", {"query": "slow"})
+            assert _wait(lambda: srv.call("GET", f"/quick/{job['id']}")[1]["state"] != "running", 15)
+            d = srv.call("GET", f"/quick/{job['id']}")[1]
+            assert d["state"] == "failed" and "Timed out after 1s" in d["result"]["output"]
+    finally:
+        QUICK_TIMEOUT, QUICK_POLL = old
+
+
+def _t_quick_restart(root):
+    """A portal that starts while a record says running: a live process is picked up, a gone one is closed from its files."""
+    sweep.DIR.mkdir(parents=True, exist_ok=True)
+    def record(job_id, proc, query):
+        job = {"id": job_id, "pid": proc.pid, "pgid": proc.pid, "script": str(SCRIPT), "query": query,
+               "argv": [PYTHON, str(SCRIPT), query, "--max-pages", "1"], "started": time.time(), "ended": None,
+               "state": "running", "returncode": None, "log": f"quick_{job_id}.log"}
+        sweep.write_json(sweep.DIR / "quick_job.json", job)
+        return job
+
+    # alive: started by "the old portal" (not in QUICK_PROCS); shown as running and cancellable
+    log = open(sweep.DIR / "quick_aaaaaaaaaaaa.log", "wb")
+    proc = subprocess.Popen([PYTHON, str(SCRIPT), "slow"], cwd=OUT_DIR, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    record("aaaaaaaaaaaa", proc, "slow")
+    assert _wait(lambda: job_alive(quick_load()))
+    quick_resume()
+    with _Server() as srv:
+        assert srv.call("GET", "/quick/aaaaaaaaaaaa")[1]["state"] == "running"
+        assert srv.call("POST", "/quick", {"query": "fast"})[0] == 409
+        code, d = srv.call("POST", "/quick/aaaaaaaaaaaa/cancel", {})
+        assert code == 200 and d["state"] == "cancelled"
+        assert _wait(lambda: proc.poll() is not None, 5)                                # (this test is its parent: reaping it)
+        assert not group_alive(proc.pid)
+        # gone, with an output file: done
+        done = subprocess.Popen([PYTHON, str(SCRIPT), "fast", "--max-pages", "1"], cwd=OUT_DIR, start_new_session=True,
+                                stdout=subprocess.DEVNULL)
+        done.wait()
+        record("bbbbbbbbbbbb", done, "fast")
+        quick_resume()
+        d = srv.call("GET", "/quick/bbbbbbbbbbbb")[1]
+        assert d["state"] == "done" and d["result"]["returncode"] is None and len(d["result"]["rows"]) == 2
+        # gone, no output file: failed
+        (root / "response_fast_all_pages.csv").unlink()
+        gone = subprocess.Popen([PYTHON, str(SCRIPT), "bad"], cwd=OUT_DIR, start_new_session=True, stdout=subprocess.DEVNULL)
+        gone.wait()
+        record("cccccccccccc", gone, "bad")
+        quick_resume()
+        assert srv.call("GET", "/quick/cccccccccccc")[1]["state"] == "failed"
+        # a recorded PID that now belongs to some other program is not the job
+        record("dddddddddddd", subprocess.Popen(["sleep", "5"]), "slow")
+        assert quick_refresh()["state"] == "failed"
 
 
 def selftest():
@@ -717,8 +1055,10 @@ def selftest():
 
 
 def startup():
-    """Before serving: forget a stop request left from before the portal restarted."""
+    """Before serving: forget a stop request left from before the portal restarted, and pick up a quick check
+    that was running."""
     sweep.clear_stop()
+    quick_resume()
 
 
 if __name__ == "__main__":
