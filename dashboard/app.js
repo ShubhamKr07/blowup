@@ -407,8 +407,7 @@ if (typeof window !== 'undefined') {
     $('#send-link').disabled = false;
     if (error) { $('#login-note').textContent = errorText(error); return; }
     localStorage.setItem('dash.return', location.search);   // the link may open in another tab: keep the filters
-    $('#login-note').textContent = 'Check your email: click the link, or type the 6-digit code below.';
-    $('#code-form').hidden = false;
+    $('#login-note').textContent = 'Check your email and click the sign-in link.';
   }
 
   async function verifyCode() {
