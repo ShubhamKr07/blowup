@@ -152,7 +152,7 @@ details.dayg:last-child:not([open])>.day{border-radius:0 0 8px 8px}
 .set-row:last-child{border-bottom:0}
 .set-row label.t,.set-row .t{font-weight:600;display:block}
 .set-row .help{color:var(--muted);font-size:13px;margin-top:2px;max-width:48ch}
-.num{display:flex;align-items:center;gap:8px}
+.num{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 input[type=number],input[type=text],input[type=search],input[type=time],select{font:inherit;border:1px solid #8c9996;border-radius:var(--r);padding:6px 9px;background:#fff;min-height:34px;color:var(--ink)}
 input[type=number]{width:84px}
 input:hover,select:hover{border-color:#5d6b68}
@@ -287,6 +287,7 @@ td.n,th.n{text-align:right}
           <button class="btn danger" id="stopBtn" hidden><svg class="i"><use href="#i-stop"/></svg>Stop sweep</button>
           <button class="btn primary" id="resumeBtn" hidden><svg class="i"><use href="#i-play"/></svg>Resume sweep</button>
           <span class="reason" id="startWhy" hidden></span>
+          <button class="btn sm" id="reloadBtn2" hidden>Reload lists</button>
           <span class="fb" id="actFb"></span>
         </div>
       </div>
@@ -339,6 +340,7 @@ td.n,th.n{text-align:right}
         </div>
       </div>
       <div class="plan" id="plan"></div>
+      <div class="set-row" id="reloadRow" hidden><div><button class="btn sm" id="reloadBtn">Reload lists</button></div><span class="fb" id="reloadFb" role="status"></span></div>
       <details class="pick" id="pk-kw"><summary><span class="sum-t" id="kwSum"></span><span class="sum-s">Choose which search terms the sweep rotates through</span><svg class="i"><use href="#i-chev"/></svg></summary><div class="pickbody" id="kwBody"></div></details>
       <details class="pick" id="pk-pin"><summary><span class="sum-t" id="pinSum"></span><span class="sum-s">Choose which PINs each run visits</span><svg class="i"><use href="#i-chev"/></svg></summary><div class="pickbody" id="pinBody"></div></details>
     </div>

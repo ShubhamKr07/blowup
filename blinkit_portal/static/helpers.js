@@ -231,7 +231,24 @@
     return out;
   }
 
-  const api = { DEFAULT_PACE, istParts, clockAdd, dayLabel, groupRunsByDay, badgeFor, finishMessage, timeRemaining,
+  // A region is rebuilt only when its input changed: {sig, changed} for the previous signature and the new input.
+  function renderCheck(prevSig, input) {
+    const sig = JSON.stringify(input);
+    return { sig, changed: sig !== prevSig };
+  }
+
+  // A settings number field: '' (or text the browser could not read) is invalid, not 0. {ok, value, msg}.
+  function numberField(raw, min, max) {
+    const t = String(raw).trim(), v = Number(t);
+    if (t === '' || !Number.isInteger(v) || v < min || v > max) return { ok: false, value: null, msg: `Enter a whole number from ${min} to ${max}.` };
+    return { ok: true, value: v, msg: '' };
+  }
+
+  // Quick-check polling: wait before retry number `failures` (1, 2, 3...), or null once it is time to give up.
+  const QUICK_RETRIES = 3;
+  const retryDelay = (failures) => (failures > QUICK_RETRIES ? null : 2000 * 2 ** (failures - 1));
+
+  const api = { DEFAULT_PACE, renderCheck, numberField, retryDelay, istParts, clockAdd, dayLabel, groupRunsByDay, badgeFor, finishMessage, timeRemaining,
     estimate, planText, startText, whenLabel, nextRun, sweepState, diffSettings, plural, duration };
   if (typeof module !== 'undefined') module.exports = api;
   else window.PortalHelpers = api;

@@ -12,7 +12,7 @@
   let lastRunId = null;      // the run seen last time, to notice when it ends
   let pollTimer = null, flashTimer = null, saveTimer = null, holdBanner = false;   // holdBanner: Send now is working or its result is showing
   const openRuns = new Set(), dayOpen = new Set(), rowNote = new Map();
-  let dayInit = false;
+  let dayInit = false, runsSig = '', reloadKeep = false;   // runsSig: what the Runs list was last built from
 
   // ---- small DOM helpers ----------------------------------------------------------------------------------------
   const SVG = 'http://www.w3.org/2000/svg';
@@ -68,6 +68,7 @@
     } catch (e) {
       $('#stateT').textContent = 'The portal could not be reached';
       $('#stateS').textContent = e.message;
+      say(`The portal could not be reached. ${e.message}`);
       schedulePoll();
       return;
     }
@@ -79,6 +80,7 @@
       fb($('#actFb'), m.text, m.ok ? 'ok' : 'bad');
     }
     lastRunId = runId;
+    reloadKeep = false;
     if (first || !draft) {
       draft = saved();
       syncInputs();
@@ -87,14 +89,14 @@
       fillQuickLists();
     }
     renderAll();
-    if (S.quick && S.quick.state === 'running' && !quick.id) quickAttach(S.quick);
+    quickResume();
     schedulePoll();
   }
   function schedulePoll() {
     clearTimeout(pollTimer);
     pollTimer = setTimeout(() => load(false), (S && S.running) || starting ? POLL_RUNNING_MS : POLL_IDLE_MS);
   }
-  function renderAll() { renderStatus(); renderRuns(); renderPlan(); }
+  function renderAll() { renderStatus(); renderRuns(); renderPlan(); renderReload(); }
 
   // ---- status strip ---------------------------------------------------------------------------------------------
   function renderStatus() {
@@ -183,7 +185,7 @@
       try {
         const d = await api('/schedule/push', { run_id: r.run_id });
         S = d;
-        if (d.message.startsWith('Pushed') || d.message.startsWith('rows file missing')) sent++;
+        if (d.message.startsWith('Pushed')) sent++;
         else { problem = d.message; break; }
       } catch (e) { problem = e.message; break; }
     }
@@ -200,6 +202,30 @@
     flashTimer = setTimeout(() => { holdBanner = false; btn.hidden = false; renderAll(); }, 3500);
     renderRuns();
   }
+
+  // ---- reload lists ---------------------------------------------------------------------------------------------
+  function renderReload() {
+    const need = !!(S.lists_error || !S.lists);
+    $('#reloadRow').hidden = !(need || reloadKeep);
+    $('#reloadBtn2').hidden = !need;
+    if (need && S.lists_error && !$('#reloadFb').textContent) fb($('#reloadFb'), S.lists_error, 'bad', true);
+  }
+  async function reloadLists(btn) {
+    const f = [$('#reloadFb'), $('#actFb')], was = document.activeElement === btn;
+    btn.disabled = true;
+    try {
+      S = await api('/schedule/reload', {});
+      reloadKeep = true;
+      if (S.lists) { renderPickers(); fillQuickLists(); }
+      renderAll();
+      if (S.lists_error) f.forEach((e, i) => fb(e, S.lists_error, 'bad', i));
+      else f.forEach((e, i) => fb(e, 'Lists reloaded.', 'ok', i));
+    } catch (e) { f.forEach((x, i) => fb(x, e.message, 'bad', i)); }
+    btn.disabled = false;
+    if (was && btn.hidden) $('#startBtn').focus();
+  }
+  $('#reloadBtn').onclick = () => reloadLists($('#reloadBtn'));
+  $('#reloadBtn2').onclick = () => reloadLists($('#reloadBtn2'));
 
   // ---- start, stop, switch --------------------------------------------------------------------------------------
   $('#startBtn').onclick = () => {
@@ -295,7 +321,7 @@
     const setNote = (msg, kind) => { rowNote.set(r.run_id, { msg, kind }); fb(noteEl, msg, kind); };
     const acts = h('div', { class: 'acts' });
     if (!r.pushed && !r.files_missing) {
-      const retry = h('button', { class: 'btn sm primary' }, ic('retry'), 'Retry');
+      const retry = h('button', { class: 'btn sm primary', 'data-rid': r.run_id, 'data-k': 'retry' }, ic('retry'), 'Retry');
       retry.onclick = async () => {
         retry.classList.add('busy');
         retry.replaceChildren(ic('retry'), 'Sending…');
@@ -313,7 +339,7 @@
       acts.append(retry);
     }
     if (!r.files_missing && r.rows > 0) {
-      const dl = h('button', { class: 'btn sm' }, ic('down'), 'Download');
+      const dl = h('button', { class: 'btn sm', 'data-rid': r.run_id, 'data-k': 'dl' }, ic('down'), 'Download');
       dl.onclick = () => {
         const a = h('a', { href: `/sweeps/${encodeURIComponent(r.run_id)}.csv`, download: '' });
         document.body.append(a);
@@ -324,7 +350,7 @@
       acts.append(dl);
     }
     const open = openRuns.has(r.run_id);
-    const xp = h('button', { class: 'xp', 'aria-expanded': String(open), 'aria-label': `Details for ${t.hm} run` }, ic('chev'));
+    const xp = h('button', { class: 'xp', 'data-rid': r.run_id, 'data-k': 'xp', 'aria-expanded': String(open), 'aria-label': `Details for ${t.hm} run` }, ic('chev'));
     const planned = r.pins_planned === undefined ? null : r.pins_planned;
     const dl_ = (k, v) => h('div', {}, h('dt', {}, k), h('dd', {}, String(v)));
     const detail = h('div', { class: 'detail', hidden: !open },
@@ -350,10 +376,22 @@
     if (!dayInit) { dayOpen.add(today); dayInit = true; }
     if (live && !groups.some((g) => g.day === today)) groups.unshift({ day: today, label: 'Today', runs: [] });
     const box = $('#runs');
+    const left = live ? H.timeRemaining(live.pins_done, live.pins_total, pace(), t).text : '';
+    const chk = H.renderCheck(runsSig, { runs: S.runs, live, left, today, notes: [...rowNote] });
+    if (!chk.changed) return;      // a poll that found nothing new must not rebuild the list under the user's focus
+    runsSig = chk.sig;
+    const a = document.activeElement, focused = a && box.contains(a) ? { rid: a.dataset.rid, k: a.dataset.k, day: a.dataset.day } : null;
+    drawRuns(box, groups, live, today);
+    if (!focused) return;
+    const q = focused.day ? `[data-day="${focused.day}"]` : `[data-rid="${focused.rid}"][data-k="${focused.k}"]`;
+    const again = box.querySelector(q) || box.querySelector(`[data-rid="${focused.rid}"][data-k="xp"]`);
+    if (again) again.focus();
+  }
+  function drawRuns(box, groups, live, today) {
     if (!groups.length) { box.replaceChildren(h('p', { style: 'padding:16px 20px;color:var(--muted)' }, 'No runs yet.')); return; }
     box.replaceChildren(...groups.map((g) => {
       const isToday = g.day === today, d = h('details', { class: 'dayg', open: dayOpen.has(g.day) },
-        h('summary', { class: 'day' }, ic('chev'), h('strong', {}, g.label), h('span', {}, daySummary(g, isToday ? live : null))),
+        h('summary', { class: 'day', 'data-day': g.day }, ic('chev'), h('strong', {}, g.label), h('span', {}, daySummary(g, isToday ? live : null))),
         isToday && live ? liveRow(live) : null, g.runs.map(runRow));
       d.addEventListener('toggle', () => { if (d.open) dayOpen.add(g.day); else dayOpen.delete(g.day); });
       return d;
@@ -362,8 +400,27 @@
 
   // ---- settings -------------------------------------------------------------------------------------------------
   const FIELDS = [['keywords_per_run', 's-kw'], ['top_n', 's-top'], ['max_delay_min', 's-spread'], ['daily_request_cap', 's-cap']];
-  function syncInputs() { for (const [k, id] of FIELDS) $(`#${id}`).value = draft[k]; }
-  for (const [k, id] of FIELDS) $(`#${id}`).addEventListener('input', (e) => { draft[k] = Number(e.target.value) || 0; dirty(); });
+  function syncInputs() {
+    badFields.clear();
+    for (const [k, id] of FIELDS) {
+      $(`#${id}`).value = draft[k];
+      $(`#${id}`).setAttribute('aria-invalid', 'false');
+      $(`#${id}-err`).replaceChildren();
+    }
+  }
+  const badFields = new Set();
+  for (const [k, id] of FIELDS) {
+    const input = $(`#${id}`), err = h('span', { class: 'fb bad', id: `${id}-err`, role: 'status' });
+    input.after(err);
+    input.addEventListener('input', () => {
+      const n = H.numberField(input.value, Number(input.min), Number(input.max));
+      if (n.ok) { draft[k] = n.value; badFields.delete(id); } else badFields.add(id);
+      input.setAttribute('aria-invalid', String(!n.ok));
+      input.setAttribute('aria-describedby', n.ok ? '' : err.id);
+      err.replaceChildren(...(n.ok ? [] : [ic('alert'), n.msg]));
+      dirty();
+    });
+  }
   function renderTimes() {
     const box = $('#times');
     const chips = [...draft.run_times].sort().map((tm) => {
@@ -438,12 +495,12 @@
     renderPlan();
     const changes = H.diffSettings(saved(), draft), bar = $('#savebar');
     clearTimeout(saveTimer);
-    $('#save').disabled = false;
-    if (!changes.length) { bar.hidden = true; return; }
+    $('#save').disabled = badFields.size > 0;
+    if (!changes.length && !badFields.size) { bar.hidden = true; return; }
     bar.hidden = false;
     $('#save').hidden = $('#discard').hidden = false;
-    $('#sbT').textContent = `${changes.length} unsaved change${changes.length > 1 ? 's' : ''}`;
-    $('#sbS').textContent = `${changes.join(' · ')}. Saving re-plans today's remaining runs if the times or the delay changed.`;
+    $('#sbT').textContent = badFields.size ? 'Fix the highlighted setting to save' : `${changes.length} unsaved change${changes.length > 1 ? 's' : ''}`;
+    $('#sbS').textContent = badFields.size ? 'A number field is empty or out of range. Saving is off until it has a valid number.' : `${changes.join(' · ')}. Saving re-plans today's remaining runs if the times or the delay changed.`;
   }
   $('#discard').onclick = () => { draft = saved(); syncInputs(); renderTimes(); renderPickers(); dirty(); say('Changes discarded'); };
   $('#save').onclick = async () => {
@@ -469,7 +526,7 @@
   };
 
   // ---- quick check ----------------------------------------------------------------------------------------------
-  const quick = { id: null, timer: null, rows: [], asc: true };
+  const quick = { id: null, timer: null, rows: [], asc: true, fails: 0, polling: false };
   function fillQuickLists() {
     if (!S.lists) return;
     $('#kwList').replaceChildren(...S.lists.keywords.map((k) => h('option', { value: k.keyword }, k.category || '')));
@@ -510,14 +567,24 @@
   function quickAttach(job) {
     quick.id = job.id;
     quick.query = job.query;
+    quick.fails = 0;
+    quick.polling = true;
     quickBusy(true);
     clearTimeout(quick.timer);
     quickPoll();
+  }
+  // After a page poll: pick up a check the page lost touch with (or one started elsewhere), or drop a busy state nothing backs.
+  function quickResume() {
+    if (quick.polling) return;
+    const q = S.quick;
+    if (q && (q.state === 'running' || (quick.id && q.id === quick.id))) quickAttach(q);
+    else if (quick.id) { quick.id = null; quickBusy(false); fb($('#qFb'), 'The quick check is no longer on the portal.', 'bad'); }
   }
   async function quickPoll() {
     const f = $('#qFb');
     try {
       const j = await api(`/quick/${quick.id}`);
+      quick.fails = 0;
       if (j.state === 'running') {
         fb(f, `Checking Blinkit… ${Math.round(j.elapsed)} s. You can use the rest of the page meanwhile.`, '', true);
         quick.timer = setTimeout(quickPoll, QUICK_POLL_MS);
@@ -525,12 +592,16 @@
       }
       quickBusy(false);
       quick.id = null;
+      quick.polling = false;
       if (j.state === 'cancelled') { fb(f, 'Cancelled.', ''); return; }
       showQuick(j);
     } catch (e) {
-      quickBusy(false);
-      quick.id = null;
-      fb(f, e.message, 'bad');
+      quick.fails++;
+      const wait = H.retryDelay(quick.fails);
+      if (wait !== null) { fb(f, `Lost touch with the portal (${e.message}). Trying again…`, '', true); quick.timer = setTimeout(quickPoll, wait); return; }
+      // Gave up polling, but the job may still be running: keep its id and the busy state; the page poll re-attaches (quickResume).
+      quick.polling = false;
+      fb(f, `${e.message}. The check may still be running; this page will pick it up when the portal answers.`, 'bad');
     }
   }
   $('#qCancel').onclick = async () => {

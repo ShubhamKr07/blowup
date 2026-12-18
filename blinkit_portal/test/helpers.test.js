@@ -134,3 +134,25 @@ test('diffSettings', () => {
   assert.deepEqual(H.diffSettings({ ...a, exclude_pins: ['1', '2'] }, { ...a, exclude_pins: ['2', '3'] }),
     ['PINs: 1 switched on, 1 switched off']);
 });
+
+test('renderCheck skips an unchanged input and reports a changed one', () => {
+  const a = H.renderCheck('', { runs: [1, 2] });
+  assert.equal(a.changed, true);
+  assert.equal(H.renderCheck(a.sig, { runs: [1, 2] }).changed, false);
+  assert.equal(H.renderCheck(a.sig, { runs: [1, 3] }).changed, true);
+});
+
+test('numberField: empty or out-of-range is invalid, never 0', () => {
+  assert.deepEqual(H.numberField('', 1, 10), { ok: false, value: null, msg: 'Enter a whole number from 1 to 10.' });
+  assert.equal(H.numberField('  ', 1, 10).ok, false);
+  assert.equal(H.numberField('0', 1, 10).ok, false);
+  assert.equal(H.numberField('11', 1, 10).ok, false);
+  assert.equal(H.numberField('2.5', 1, 10).ok, false);
+  assert.deepEqual(H.numberField('0', 0, 180), { ok: true, value: 0, msg: '' });
+  assert.equal(H.numberField('7', 1, 10).value, 7);
+});
+
+test('retryDelay backs off for 3 failures, then gives up', () => {
+  assert.deepEqual([1, 2, 3].map(H.retryDelay), [2000, 4000, 8000]);
+  assert.equal(H.retryDelay(4), null);
+});

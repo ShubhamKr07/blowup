@@ -43,7 +43,7 @@ SWEEP_SCRIPT = SCRIPT.parent / "scheduled_sweep.py"
 SWEEP_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}_\d{6}|all)\.(csv|json)$")
 STATIC_DIR = (Path(__file__).resolve().parent / "static").resolve()
 STATIC_RE = re.compile(r"^[A-Za-z0-9_\-][A-Za-z0-9_.\-]*\.(html|js|css)$")  # one plain file name, no folders
-STATIC_TYPES = {"html": "text/html", "js": "text/javascript", "css": "text/css"}
+STATIC_TYPES = {"html": "text/html", "js": "text/javascript"}
 PUSH_LOCK = threading.Lock()  # one portal push at a time
 DEFAULT_PACE = 1.25  # minutes per Blinkit request until 3 runs have shown the real pace
 QUICK_TIMEOUT = 300  # seconds a quick check may run (the same limit as POST /run)
@@ -857,6 +857,14 @@ def _t_static(root):
                     "/static/", "/static/index.html/", "/static/portal.py", "/static/app.js%00.css"):
             assert srv.call("GET", bad)[0] == 404, bad
         assert srv.call("GET", "/static/index.html")[0] == 200
+        global STATIC_DIR                      # a symlink inside static/ that points outside it is not served
+        real, STATIC_DIR = STATIC_DIR, root / "static"
+        try:
+            STATIC_DIR.mkdir()
+            (STATIC_DIR / "link_out.js").symlink_to(root / "stand_in.py")
+            assert srv.call("GET", "/static/link_out.js")[0] == 404
+        finally:
+            STATIC_DIR = real
     for name in ("index.html", "app.js", "helpers.js"):          # nothing from the server or a file is turned into HTML
         text = (STATIC_DIR / name).read_text(encoding="utf-8")
         assert "innerHTML" not in text and "insertAdjacentHTML" not in text and "document.write" not in text, name
