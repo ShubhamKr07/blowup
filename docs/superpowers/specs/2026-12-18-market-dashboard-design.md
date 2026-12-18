@@ -141,7 +141,7 @@ Brand rows are ordered by slots, descending; the page shows the top 12 and folds
 - **Login emails use Supabase's built-in sender** (owner decision, 2026-12-18: only a user or two will log in). It delivers only to members of the Supabase organization (HexaOne); every other address fails with `email_address_not_authorized`, and it sends only a few emails per hour across the project (Supabase docs, Auth > Custom SMTP). So a person needs both a `team` row and HexaOne membership to get a login email. Sessions refresh automatically, so a logged-in person rarely needs another email. If logins outside HexaOne are needed later, connect a custom SMTP sender (e.g. Resend, which needs a verified domain); no code changes.
 - The login email carries a 6-digit code as well as the link (Supabase's magic-link template edited to include `{{ .Token }}`); the page lets the person type the code. Work mail scanners sometimes open single-use links before the person does, which burns them; the code still works then.
 - Auth settings set in the Supabase dashboard by the owner: Site URL and redirect URL = the GitHub Pages URL; the hook enabled; sessions kept long (default refresh) so teammates rarely need a new email.
-- `anon` (logged out) can execute the metric functions but they return nothing, because row level security filters every row. `push_run` stays revoked from everyone but the service role.
+- `anon` (logged out) can execute the metric functions but gets `permission denied`, because `brand_aliases` is closed to `anon` and the `slots` view reads it. `push_run` stays revoked from everyone but the service role.
 
 ### 4.7 List administration
 

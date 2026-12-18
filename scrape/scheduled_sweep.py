@@ -375,6 +375,8 @@ def run_row(rec, files_missing):
             "blinkit_requests": rec["blinkit_requests"], "nominatim_requests": rec["nominatim_requests"],
             "errors": rec["errors"], "left_out": rec["left_out"], "error": rec["error"],
             "duplicates_dropped": rec.get("duplicates_dropped", 0),  # older runs.jsonl lines have none
+            "top_n": rec.get("top_n", 10),  # lines from before the top N was recorded used 10
+            "cycle": rec.get("cycle", 0),   # and belong to cycle 0
             "files_missing": files_missing}
 
 
@@ -430,11 +432,15 @@ def run(sheet, cfg, run_id, *, search_fn=blinkit_search, lookup=None, sleep=time
 
     def advance(state):
         # The cursor moves at the start: a run cut short does not retry its keywords; they come round next pass.
-        cursor = state.get("cursor", 0)
-        state["cursor"] = (cursor + min(cfg["keywords_per_run"], len(keywords))) % max(len(keywords), 1)
-        return cursor
+        cursor, cycle = state.get("cursor", 0), state.get("cycle", 0)
+        step = min(cfg["keywords_per_run"], len(keywords))
+        state["cursor"] = (cursor + step) % max(len(keywords), 1)
+        if keywords and cursor + step >= len(keywords):   # the cursor wrapped: the next run starts a new pass (cycle)
+            state["cycle"] = cycle + 1
+        return cursor, cycle                              # this run belongs to the cycle it starts in
 
-    chosen = pick_keywords(keywords, change_state(advance), cfg["keywords_per_run"])
+    cursor, cycle = change_state(advance)
+    chosen = pick_keywords(keywords, cursor, cfg["keywords_per_run"])
     found, geo_requests, left_out = geocode_pins(pins, lookup=lookup or nominatim, sleep=sleep)
     pairs = [(p, k) for p in pins if p["pin"] in found for k in chosen]
     random.shuffle(pairs)
@@ -514,6 +520,7 @@ def run(sheet, cfg, run_id, *, search_fn=blinkit_search, lookup=None, sleep=time
         "keywords": [k["keyword"] for k in chosen], "pins": len({r["PIN code"] for r in rows}), "rows": len(rows),
         "status": status, "blinkit_requests": requests, "nominatim_requests": geo_requests,
         "left_out": left_out, "errors": errors, "error": error, "duplicates_dropped": dropped,
+        "top_n": sheet["top_n"], "cycle": cycle,
     }
     append_record(record)
     log(f"Run {run_id}: {status}, {len(rows)} rows, {requests} Blinkit + {geo_requests} Nominatim requests"
@@ -579,14 +586,17 @@ def new_run_id(t):
 
 def start_run(run_id, lock):
     started = now().isoformat(timespec="seconds")
+    cfg = load_config()
+    cycle = load_state().get("cycle", 0)
     try:
-        return run(get_lists(fresh=True), load_config(), run_id)
+        return run(get_lists(fresh=True), cfg, run_id)
     except Exception as exc:
         # A crash or a failed start shows in the runs table instead of vanishing. Counts are unknown here,
         # and an error never counts toward the breaker (it is not a Blinkit failure).
         append_record({"run_id": run_id, "start": started, "end": now().isoformat(timespec="seconds"),
                        "keywords": [], "pins": 0, "rows": 0, "status": "error", "blinkit_requests": 0,
-                       "nominatim_requests": 0, "left_out": [], "errors": 0, "error": repr(exc)})
+                       "nominatim_requests": 0, "left_out": [], "errors": 0, "error": repr(exc),
+                       "top_n": cfg["top_n"], "cycle": cycle})
         raise
     finally:
         lock.close()
@@ -998,8 +1008,8 @@ def _t_tick():
 
     # A run that fails to start is recorded as an error and its slot marked failed, not retried.
     # The real start_run is used: selftest points SUPABASE_ENV at a missing file and there is no lists copy.
-    save_config({**DEFAULT_CONFIG, "enabled": True, "run_times": ["10:00"], "max_delay_min": 0})
-    update_state(plan=None)
+    save_config({**DEFAULT_CONFIG, "enabled": True, "top_n": 7, "run_times": ["10:00"], "max_delay_min": 0})
+    update_state(plan=None, cycle=4)
     try:
         tick(clock=lambda: at("10:01"), rng=fixed)
     except RuntimeError:
@@ -1008,7 +1018,8 @@ def _t_tick():
         raise AssertionError("expected RuntimeError from start_run")
     assert load_state()["plan"]["slots"]["10:00"]["status"] == "failed"
     last = json.loads((DIR / "runs.jsonl").read_text(encoding="utf-8").splitlines()[-1])
-    assert last["run_id"] == "2026-01-05_100100" and last["status"] == "error" and "lists" in last["error"]
+    assert (last["run_id"] == "2026-01-05_100100" and last["status"] == "error" and "lists" in last["error"]
+            and last["top_n"] == 7 and last["cycle"] == 4)
     assert lock_holder() is None                                          # the lock was released
     assert tick(clock=lambda: at("10:16"), rng=fixed) == "nothing due"
 
@@ -1085,7 +1096,7 @@ def _t_push():
         first = fake.pushes()[0]
         assert first["run"]["run_id"] == "2026-01-05_090000" and first["run"]["status"] == "done"
         assert first["run"]["files_missing"] is False and first["run"]["started_at"].endswith("+05:30")
-        assert first["run"]["duplicates_dropped"] == 0
+        assert first["run"]["duplicates_dropped"] == 0 and first["run"]["top_n"] == 10 and first["run"]["cycle"] == 0
         assert len(first["rows"]) == 30 and {r["run_id"] for r in first["rows"]} == {"2026-01-05_090000"}
         assert all(r["observed_at"].endswith("+05:30") and isinstance(r["slot"], int) for r in first["rows"])
         assert sum(r["sponsored"] is True for r in first["rows"]) == 3   # one ad per search, booleans not "Y"
@@ -1177,6 +1188,50 @@ def _t_push():
     assert "sb_secret_fake" not in logged                     # the key never reaches the log
 
 
+def _t_top_n():
+    import contextlib
+    import io
+    _warm_cache()
+    with contextlib.redirect_stdout(io.StringIO()):
+        rec = run({**_SHEET, "top_n": 5}, DEFAULT_CONFIG, "2026-01-05_090000",
+                  search_fn=lambda kw, loc: (200, _fake_page()), sleep=lambda s: None)
+    saved = read_json(DIR / "runs" / "2026-01-05_090000.json", [])
+    assert rec["top_n"] == 5 and find_run("2026-01-05_090000")["top_n"] == 5   # the record carries the top N it used
+    assert len(saved) == 15 and {r["Slot"] for r in saved} == {1, 2, 3, 4, 5}
+    assert run_row(rec, False)["top_n"] == 5
+    old = {k: v for k, v in rec.items() if k != "top_n"}          # a runs.jsonl line from before the top N was recorded
+    assert run_row(old, False)["top_n"] == 10 and run_row(_error_record("2026-01-05_110000"), False)["top_n"] == 10
+
+
+def _t_cycle():
+    import contextlib
+    import io
+    _warm_cache()
+    ok = lambda kw, loc: (200, _fake_page())  # noqa: E731
+    cycles = []
+    with contextlib.redirect_stdout(io.StringIO()):
+        # 3 keywords, 1 per run: runs 1 to 3 are one pass, so the counter goes up exactly when the third run wraps the cursor.
+        for i in range(1, 5):
+            rec = run(_SHEET, DEFAULT_CONFIG, f"2026-01-05_0{i}0000", search_fn=ok, sleep=lambda s: None)
+            cycles.append((rec["cycle"], load_state().get("cycle", 0)))
+        # 2 keywords per run from cursor 0: run a ends at 2 (no wrap), run b wraps (2 + 2 >= 3), run c wraps again (1 + 2 >= 3).
+        update_state(cursor=0, cycle=7)
+        wide = {**DEFAULT_CONFIG, "keywords_per_run": 2}
+        a = run(_SHEET, wide, "2026-01-05_050000", search_fn=ok, sleep=lambda s: None)
+        b = run(_SHEET, wide, "2026-01-05_060000", search_fn=ok, sleep=lambda s: None)
+        c = run(_SHEET, wide, "2026-01-05_070000", search_fn=ok, sleep=lambda s: None)
+    assert cycles == [(0, 0), (0, 0), (0, 1), (1, 1)]             # record = cycle the run started in; state counts wraps
+    assert (a["cycle"], b["cycle"], c["cycle"]) == (7, 7, 8) and load_state()["cycle"] == 9
+    assert find_run("2026-01-05_030000")["cycle"] == 0 and run_row(find_run("2026-01-05_040000"), False)["cycle"] == 1
+    old = {k: v for k, v in rec.items() if k != "cycle"}          # a runs.jsonl line from before the cycle was recorded
+    assert run_row(old, False)["cycle"] == 0 and run_row(_error_record("2026-01-05_110000"), False)["cycle"] == 0
+    # No keywords at all: nothing to wrap, the counter stays.
+    update_state(cursor=0, cycle=3)
+    with contextlib.redirect_stdout(io.StringIO()):
+        run({**_SHEET, "keywords": []}, DEFAULT_CONFIG, "2026-01-05_080000", search_fn=ok, sleep=lambda s: None)
+    assert load_state()["cycle"] == 3
+
+
 def _t_migration():
     sql = (HERE.parent / "supabase" / "migrations" / "0001_init.sql").read_text(encoding="utf-8")
 
@@ -1186,7 +1241,7 @@ def _t_migration():
                 if not line.strip().startswith("primary key")}
 
     assert columns("results") == {name: "boolean" if kind == "bool" else kind for name, kind in DB_COLUMNS.values()}
-    assert set(columns("runs")) == set(run_row(_error_record("2026-01-05_110000"), False)) | {"pushed_at"}
+    assert set(columns("runs")) | {"top_n", "cycle"} == set(run_row(_error_record("2026-01-05_110000"), False)) | {"pushed_at"}
     assert columns("runs")["duplicates_dropped"] == "int"
     assert columns("keywords") == {"keyword": "text", "category": "text", "category_rank": "int", "active": "boolean"}
     assert "settings" not in sql                                  # four tables: Top N lives in config.json
@@ -1196,8 +1251,17 @@ def _t_migration():
     assert "grant select, insert, update, delete on public.pins, public.keywords, public.runs, public.results to service_role;" in sql
     assert "revoke execute on function public.push_run(jsonb, jsonb) from public, anon, authenticated;" in sql
     assert "every row must belong to run" in sql                  # the run-ID guard
+    top_n_sql = (HERE.parent / "supabase" / "migrations" / "0002_top_n.sql").read_text(encoding="utf-8")
+    assert "top_n" not in sql and "cycle" not in sql              # 0001 stays as it was applied
+    assert "alter table public.runs add column top_n int;" in top_n_sql and "alter table public.runs add column cycle int;" in top_n_sql
+    assert "update public.runs set top_n = 10, cycle = 0;" in top_n_sql
+    assert "    top_n = excluded.top_n,\n    cycle = excluded.cycle,\n" in top_n_sql and "every row must belong to run" in top_n_sql
+    assert "revoke execute on function public.push_run(jsonb, jsonb) from public, anon, authenticated;" in top_n_sql
+    assert "grant execute on function public.push_run(jsonb, jsonb) to service_role;" in top_n_sql
     checks = (HERE.parent / "supabase" / "tests" / "push_run_checks.sql").read_text(encoding="utf-8")
     assert "public.push_run(" in checks and checks.count("delete from public.runs where run_id = 'test-push_run-checks'") == 2
+    assert '"top_n": 7' in checks and '"top_n": 5' in checks       # top_n stored, then updated on a re-push
+    assert '"cycle": 3' in checks and '"cycle": 4' in checks       # cycle too
 
 
 def selftest():

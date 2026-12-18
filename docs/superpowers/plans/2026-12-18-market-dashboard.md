@@ -4116,11 +4116,14 @@ Expected: `TypeError: C.storeMixOption is not a function` (and similar for the o
 In `dashboard/charts.js`, insert this block immediately above the line starting `const chartsApi = {`:
 
 ```js
-const STORE_PARTS = ['express_slots', 'longtail_slots', 'super_longtail_slots', 'other_slots'];
+const STORE_SEGMENTS = [
+  { key: 'express_slots', label: 'Express', color: PALETTE.store.express },
+  { key: 'longtail_slots', label: 'Longtail', color: PALETTE.store.longtail },
+  { key: 'super_longtail_slots', label: 'Super longtail', color: PALETTE.store.super_longtail },
+  { key: 'other_slots', label: 'Other', color: PALETTE.store.other },
+];
 function storeMixOption(rows) {   // m_dark_store_mix
-  return stackedPercentOption(rows, { parts: STORE_PARTS,
-    colors: { express_slots: PALETTE.store.express, longtail_slots: PALETTE.store.longtail, super_longtail_slots: PALETTE.store.super_longtail, other_slots: PALETTE.store.other },
-    labels: { express_slots: 'Express', longtail_slots: 'Longtail', super_longtail_slots: 'Super longtail', other_slots: 'Other' },
+  return stackedPercentOption(rows, { segments: STORE_SEGMENTS,
     tip: (r) => `<b>${r.brand}</b> (${F.fmtInt(r.slots)} slots)<br>Express ${F.fmtInt(r.express_slots)} (${F.fmtPct(r.express_share)})` +
       `<br>Longtail ${F.fmtInt(r.longtail_slots)}<br>Super longtail ${F.fmtInt(r.super_longtail_slots)}<br>Other ${F.fmtInt(r.other_slots)}` +
       `<br>Express store reach ${F.fmtPct(r.store_reach)} (${F.fmtInt(r.brand_express_stores)} of ${F.fmtInt(r.all_express_stores)} stores)` });
