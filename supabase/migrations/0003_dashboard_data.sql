@@ -35,10 +35,17 @@ with names as (
         where brand is not null and public.brand_key(brand) <> ''
         group by 1, 2) c
   order by k, n desc, brand
-), parsed as (
+), parsed0 as (
   select r.*,
-         regexp_match(r.size, '^\s*(?:(\d+)\s*[x×]\s*)?(\d+(?:\.\d+)?)\s*(ml|l|g|kg)\s*$', 'i') as m
+         regexp_match(r.size, '^\s*(?:(\d+)\s*[x×]\s*)?(\d+(?:\.\d+)?)\s*(ml|l|g|kg)\s*$', 'i') as m,
+         public.brand_key(coalesce(r.brand, '')) as bk
   from public.results r
+), parsed as (
+  select q.*,
+         case when q.m is not null
+              then coalesce(q.m[1]::numeric, 1) * q.m[2]::numeric
+                   * case when lower(q.m[3]) in ('l', 'kg') then 1000 else 1 end end as pack_qty
+  from parsed0 q
 )
 select p.run_id, p.observed_at, p.source, p.keyword, p.region, p.city, p.pin_code, p.platform, p.category, p.area,
        p.slot, p.product, p.size, p.selling_price_rs, p.mrp_rs, p.sponsored, p.in_stock, p.brand, p.matched_alias,
@@ -48,25 +55,20 @@ select p.run_id, p.observed_at, p.source, p.keyword, p.region, p.city, p.pin_cod
        p.currency, p.badge, p.product_state, p.ad_type, p.ad_campaign_id, p.ad_subcampaign_id, p.ad_cost_id,
        p.ad_asset_id, p.widget_type, p.widget_variation, p.product_highlights_id, p.search_result_reason,
        (p.observed_at at time zone 'Asia/Kolkata')::date as day,
-       public.brand_key(coalesce(p.brand, '')) as brand_key,
-       case when public.brand_key(coalesce(p.brand, '')) = '' then '(no brand)'
+       p.bk as brand_key,
+       case when p.bk = '' then '(no brand)'
             else coalesce(a.brand, n.brand) end as brand_display,
        coalesce(p.sponsored, false) as is_paid,
        coalesce(btrim(p.offer), '') <> '' as has_offer,
        case when p.mrp_rs > 0 and p.selling_price_rs is not null
             then (p.mrp_rs - p.selling_price_rs) / p.mrp_rs end as discount_pct_calc,
-       case when p.m is not null
-            then coalesce(p.m[1]::numeric, 1) * p.m[2]::numeric
-                 * case when lower(p.m[3]) in ('l', 'kg') then 1000 else 1 end end as pack_qty,
+       p.pack_qty,
        case lower(p.m[3]) when 'ml' then 'ml' when 'l' then 'ml' when 'g' then 'g' when 'kg' then 'g' end as pack_unit,
-       case when p.m is not null and p.selling_price_rs is not null
-                 and coalesce(p.m[1]::numeric, 1) * p.m[2]::numeric > 0
-            then p.selling_price_rs
-                 / (coalesce(p.m[1]::numeric, 1) * p.m[2]::numeric
-                    * case when lower(p.m[3]) in ('l', 'kg') then 1000 else 1 end) * 100 end as unit_price
+       case when p.selling_price_rs is not null and p.pack_qty > 0
+            then p.selling_price_rs / p.pack_qty * 100 end as unit_price
 from parsed p
-left join public.brand_aliases a on a.alias_key = public.brand_key(coalesce(p.brand, ''))
-left join names n on n.k = public.brand_key(coalesce(p.brand, ''));
+left join public.brand_aliases a on a.alias_key = p.bk
+left join names n on n.k = p.bk;
 
 -- 4.4: the filter list for one key: missing or null is empty (= all); anything but a list of text is an error.
 create function public.f_list(f jsonb, k text)
@@ -98,7 +100,8 @@ begin
   if f -> 'cycle' is null or jsonb_typeof(f -> 'cycle') = 'null' then
     return null;
   end if;
-  if jsonb_typeof(f -> 'cycle') <> 'number' or (f ->> 'cycle')::numeric <> trunc((f ->> 'cycle')::numeric) then
+  if jsonb_typeof(f -> 'cycle') <> 'number' or (f ->> 'cycle')::numeric <> trunc((f ->> 'cycle')::numeric)
+     or abs((f ->> 'cycle')::numeric) > 2147483647 then
     raise exception 'cycle must be a whole number.';
   end if;
   return (f ->> 'cycle')::int;

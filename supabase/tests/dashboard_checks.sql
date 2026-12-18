@@ -260,7 +260,15 @@ begin
   perform pg_temp.expect_error('select * from public.filtered_slots(''{"cycle": "x"}'')', 'cycle must be a whole number.');
   perform pg_temp.expect_error('select * from public.filtered_slots(''{"cycle": 1.5}'')', 'cycle must be a whole number.');
   perform pg_temp.expect_error('select * from public.filtered_slots(''{"cycle": true}'')', 'cycle must be a whole number.');
+  perform pg_temp.expect_error('select * from public.filtered_slots(''{"cycle": 1e20}'')', 'cycle must be a whole number.');
   perform pg_temp.expect_error('select * from public.filtered_slots(''{"cycle": null}'')', 'Filters need "from" and "to" dates (YYYY-MM-DD).');
+end $$;
+
+do $$
+begin
+  assert (select relrowsecurity from pg_class where oid = 'public.brand_aliases'::regclass), 'brand_aliases has row level security';
+  assert not has_table_privilege('anon', 'public.brand_aliases', 'select'), 'anon cannot select brand_aliases';
+  assert not has_table_privilege('anon', 'public.brand_aliases', 'insert'), 'anon cannot insert brand_aliases';
 end $$;
 
 -- >>> NEW CHECKS GO ABOVE THIS LINE <<<
