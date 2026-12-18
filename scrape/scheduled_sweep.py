@@ -318,7 +318,7 @@ def geocode_pins(pins, lookup=nominatim, sleep=time.sleep):
 
 def blinkit_search(keyword, location):
     """(HTTP status, parsed JSON or None) for one Blinkit search."""
-    r = bh.search(keyword, location)
+    r = bh.search(keyword, location, save=False)  # run files hold the rows; no per-search dump
     try:
         return r.status_code, r.json()
     except ValueError:

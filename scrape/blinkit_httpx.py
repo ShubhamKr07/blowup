@@ -107,7 +107,8 @@ def coordinates_for_pin(pin_code, city="", region=""):
     return location
 
 
-def search(query, location=None):
+def search(query, location=None, save=True):
+    """One Blinkit search. save=False (scheduled sweep): no printed response and no response_*.json file."""
     # No session context: the old one claimed a prior "atta" search for every keyword (spec 2026-12-17 section 6).
     params = {
         "q": query,
@@ -131,6 +132,9 @@ def search(query, location=None):
             headers=headers_for_location(location),
             json=body,
         )
+
+    if not save:
+        return response
 
     print("Status:", response.status_code)
     print("Server:", response.headers.get("server"))
