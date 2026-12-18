@@ -625,6 +625,26 @@ begin
   assert (select count(*) = 18 and count(distinct period) = 6 and min(period) = date '2020-02-10'
           from public.m_sos_trend('{"cycle": 902}', brands)), 'm_sos_trend: a cycle over 31 days is daily, not weekly';
 end $$;
+-- Fix 2: the 366-day limit is the user's own range; m_sos_trend's R-1 day look-back does not count against it.
+do $$
+begin
+  -- 366 days (14 January 2019 to 14 January 2020): the first (only data) point still reads the look-back (10 January).
+  assert (select pg_temp.near(sos, (3.0 / 7 + 1.0 / 3) / 2)
+          from public.m_sos_trend('{"from": "2019-01-14", "to": "2020-01-14"}', array['Tz Alpha'])
+          where period = date '2020-01-14'), 'm_sos_trend: 366-day range works and reads the look-back';
+  assert (select count(*) > 0 from public.m_sos_trend('{"from": "2019-12-01", "to": "2020-11-30"}', array['Tz Alpha'])),
+    'm_sos_trend: the 1 Dec 2019 to 30 Nov 2020 range works';
+  -- 367 days still fails, for the trend and another metric.
+  perform pg_temp.expect_error('select * from public.m_sos_trend(''{"from": "2019-01-13", "to": "2020-01-14"}'', array[''Tz Alpha''])',
+    'The date range is longer than 366 days.');
+  perform pg_temp.expect_error('select * from public.m_sos_by_region(''{"from": "2019-01-13", "to": "2020-01-14"}'')',
+    'The date range is longer than 366 days.');
+  -- A lookback key smuggled into a user filter extends nothing.
+  perform pg_temp.expect_error('select * from public.m_sos_trend(''{"from": "2019-01-13", "to": "2020-01-14", "lookback": 7}'', array[''Tz Alpha''])',
+    'The date range is longer than 366 days.');
+  perform pg_temp.expect_error('select * from public.filtered_slots(''{"from": "2019-01-13", "to": "2020-01-14", "lookback": 7}'')',
+    'The date range is longer than 366 days.');
+end $$;
 -- >>> NEW CHECKS GO ABOVE THIS LINE <<<
 
 delete from public.runs where run_id like 'test-dash-%';

@@ -183,9 +183,9 @@ begin
   weekly := public.f_cycle(f) is null and r.d2 - r.d1 + 1 > 31;
   src := case when public.f_cycle(f) is not null then f
               else f || jsonb_build_object('from', r.d1 - (rdays - 1), 'to', r.d2) end;
-  cap := public.top_n_cap(src);  -- the smallest top N of every run feeding the trend, look-back included
+  cap := public.top_n_cap(src, rdays - 1);  -- the smallest top N of every run feeding the trend, look-back included
   return query
-  with s as (select * from public.base_slots(src) b where b.slot <= cap),
+  with s as (select * from public.base_slots(src, rdays - 1) b where b.slot <= cap),
   srch as (
     select run_id, pin_code, keyword, min(observed_at) as at, min(day) as day from s group by run_id, pin_code, keyword
   ),

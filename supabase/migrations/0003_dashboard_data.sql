@@ -111,7 +111,7 @@ $$;
 -- 4.4: the checked date range. Every metric function starts here, so a malformed f gets one plain message.
 -- With a cycle the dates are not required and are ignored: the range is the days that cycle's slots span
 -- (today, if it has none).
-create function public.f_range(f jsonb)
+create function public.f_range(f jsonb, lookback int default 0)
 returns table (d1 date, d2 date)
 language plpgsql
 stable
@@ -146,7 +146,8 @@ begin
   if a > b then
     raise exception 'The "from" date is after the "to" date.';
   end if;
-  if b - a + 1 > 366 then
+  -- lookback: extra days an internal caller (m_sos_trend's rotation look-back) may add; capped at R - 1, so no caller can stretch the limit further.
+  if b - a + 1 > 366 + least(greatest(coalesce(lookback, 0), 0), public.cycle_window_days() - 1) then
     raise exception 'The date range is longer than 366 days.';
   end if;
   return query select a, b;
@@ -154,7 +155,7 @@ end;
 $$;
 
 -- 4.4: the slots that match f (the days of from..to, or the runs of the cycle), before the top-N cap.
-create function public.base_slots(f jsonb)
+create function public.base_slots(f jsonb, lookback int default 0)
 returns setof public.slots
 language plpgsql
 stable
@@ -169,7 +170,7 @@ declare
   kws text[] := public.f_list(f, 'keywords');
   mts text[] := public.f_list(f, 'merchant_types');
 begin
-  select * into r from public.f_range(f);
+  select * into r from public.f_range(f, lookback);
   return query
     select s.* from public.slots s
     where (case when cyc is null then s.day between r.d1 and r.d2
@@ -183,7 +184,7 @@ end;
 $$;
 
 -- 4.1: N = the smallest top_n among the runs in the filtered slots (a run with top_n null counts as 10); 10 if none.
-create function public.top_n_cap(f jsonb)
+create function public.top_n_cap(f jsonb, lookback int default 0)
 returns int
 language sql
 stable
@@ -191,7 +192,7 @@ set search_path = ''
 as $$
   select coalesce(min(coalesce(r.top_n, 10)), 10)::int
   from public.runs r
-  where r.run_id in (select b.run_id from public.base_slots(f) b)
+  where r.run_id in (select b.run_id from public.base_slots(f, lookback) b)
 $$;
 
 -- 4.4: the filtered slots every metric works from: base_slots, keeping slot <= N.
