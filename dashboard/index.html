@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BlowUp market dashboard</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <section id="login" hidden>
+    <h1>BlowUp market dashboard</h1>
+    <p>Invite only. Type your email and we send you a sign-in link and a 6-digit code.</p>
+    <label>Email <input id="login-email" type="email" autocomplete="email" placeholder="you@example.com"></label>
+    <button id="send-link" type="button">Send link</button>
+    <div id="login-code-row" hidden>
+      <label>6-digit code <input id="login-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label>
+      <button id="verify-code" type="button">Sign in</button>
+    </div>
+    <p id="login-note" role="status"></p>
+  </section>
+
+  <div id="app" hidden>
+    <header class="top">
+      <h1>BlowUp market dashboard</h1>
+      <p class="meta"><span id="asof"></span> · <span id="vs"></span> · <span id="topn"></span></p>
+      <p class="who"><span id="who"></span> <button id="sign-out" type="button">Sign out</button></p>
+    </header>
+    <p id="banner" class="banner" hidden></p>
+    <section class="filters" aria-label="Filters">
+      <div id="presets" class="presets"></div>
+      <div id="custom" class="custom" hidden>
+        <label>From <input id="f-from" type="date"></label>
+        <label>To <input id="f-to" type="date"></label>
+      </div>
+      <select id="f-region" aria-label="Region"></select>
+      <select id="f-pin" aria-label="PIN"></select>
+      <select id="f-category" aria-label="Category"></select>
+      <select id="f-keyword" aria-label="Keyword"></select>
+      <select id="f-store" aria-label="Store type"></select>
+      <select id="f-highlight" aria-label="Highlight brand"></select>
+    </section>
+    <p id="range-note" class="state error" role="alert"></p>
+    <nav id="tabs" class="tabs" role="tablist"></nav>
+    <main id="panel"></main>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/dist/umd/supabase.js"
+          integrity="sha384-FwcSWLQVADltHPNUvAcFYVAWQOxfo21+ooyn1d4/w2k41CctUzs4Fn9o3nO11RE7" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js"
+          integrity="sha384-pPi0zxBAoDu6+JXW/C68UZLvBUUtU+7zonhif43rqj7pxsGyqyqzcian2Rj37Rss" crossorigin="anonymous"></script>
+  <script src="config.js"></script>
+  <script src="metrics.js"></script>
+  <script src="app.js"></script>
+  <script src="charts.js"></script>
+  <script src="tabs.js"></script>
+  <script src="admin.js"></script>
+</body>
+</html>
