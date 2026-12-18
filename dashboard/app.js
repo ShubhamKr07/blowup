@@ -275,6 +275,7 @@ if (typeof window !== 'undefined') {
     if (!Dash.cache.has(key)) Dash.cache.set(key, Dash.rpc(name, args).catch((e) => { Dash.cache.delete(key); throw e; }));
     return Dash.cache.get(key);
   };
+  Dash.clearMetricCache = () => Dash.cache.clear();
 
   Dash.f = () => toRpcFilter(Dash.state);
   Dash.today = () => todayIndia();   // used by admin.js (Task 9) when the cycle preset leaves from/to empty

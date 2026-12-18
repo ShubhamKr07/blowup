@@ -45,7 +45,8 @@ insert into public.runs (run_id, status, top_n, cycle, started_at, pushed_at) va
   ('test-dash-prev', 'done', null, 900, '2019-12-20T09:00:00+05:30', '2019-12-21T00:00:00Z'),
   ('test-dash-sizes', 'done', 50, 902, '2020-03-01T09:00:00+05:30', '2020-03-02T00:00:00Z'),
   ('test-dash-tr1', 'done', 10, 902, '2020-04-01T09:00:00+05:30', '2020-04-04T00:00:00Z'),
-  ('test-dash-tr2', 'done', 10, 902, '2020-04-03T09:00:00+05:30', '2020-04-13T00:00:00Z');
+  ('test-dash-tr2', 'done', 10, 902, '2020-04-03T09:00:00+05:30', '2020-04-13T00:00:00Z'),
+  ('test-dash-error', 'error', 10, 901, '2020-01-17T09:00:00+05:30', '2020-01-18T00:00:00Z');
 
 insert into public.brand_aliases (alias_key, brand) values ('tz be minimalist', 'Tz Minimalist');
 
@@ -216,6 +217,13 @@ begin
     'discount_pct_calc null when MRP is 0';
   assert (select discount_pct_calc is null from public.slots where run_id = 'test-dash-sizes' and size = 'pack of 3'),
     'discount_pct_calc null when MRP is missing';
+end $$;
+
+-- An error run inside the latest completed cycle must not change R.
+do $$
+begin
+  assert public.cycle_days(901) = 7, 'error runs must not extend cycle 901';
+  assert public.cycle_window_days() = 7, 'error runs must not change R';
 end $$;
 
 -- Pack size parsing (spec 4.3) and unit price.

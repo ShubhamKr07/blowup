@@ -36,7 +36,7 @@ set search_path = ''
 as $$
   select (max((started_at at time zone 'Asia/Kolkata')::date) - min((started_at at time zone 'Asia/Kolkata')::date) + 1)::int
   from public.runs
-  where cycle = c and started_at is not null
+  where cycle = c and started_at is not null and status is distinct from 'error'
 $$;
 
 -- R of rule 4: the length of the latest completed cycle (any cycle older than the newest one); 18 until one exists.
@@ -66,16 +66,29 @@ language sql
 stable
 set search_path = ''
 as $$
-  with depth as (
-    select least(public.top_n_cap(f), public.top_n_cap(public.f_prev(f))) as n
+  with cur_base as materialized (
+    select run_id, pin_code, keyword, brand_display, slot, is_paid as paid,
+           merchant_type is not distinct from 'express' as express
+    from public.base_slots(f)
+  ), prev_base as materialized (
+    select run_id, pin_code, keyword, slot, is_paid as paid,
+           merchant_type is not distinct from 'express' as express
+    from public.base_slots(public.f_prev(f))
+  ), caps as (
+    select coalesce((select min(coalesce(r.top_n, 10)) from public.runs r
+                     where exists (select 1 from cur_base c where c.run_id = r.run_id)), 10)::int as current_n,
+           least(
+             coalesce((select min(coalesce(r.top_n, 10)) from public.runs r
+                       where exists (select 1 from cur_base c where c.run_id = r.run_id)), 10),
+             coalesce((select min(coalesce(r.top_n, 10)) from public.runs r
+                       where exists (select 1 from prev_base p where p.run_id = r.run_id)), 10)
+           )::int as depth_n
   ), cur as (
-    select run_id, pin_code, keyword, brand_display, slot, is_paid as paid, merchant_type is not distinct from 'express' as express
-    from public.filtered_slots(f)
+    select c.* from cur_base c cross join caps where c.slot <= caps.current_n
   ), cl as (
-    select * from cur where slot <= (select n from depth)
+    select * from cur where slot <= (select depth_n from caps)
   ), prev as (
-    select pin_code, keyword, is_paid as paid, merchant_type is not distinct from 'express' as express
-    from public.base_slots(public.f_prev(f)) where slot <= (select n from depth)
+    select p.* from prev_base p where p.slot <= (select depth_n from caps)
   ), matched as (
     select distinct c.keyword, c.pin_code from cl c join prev p on p.keyword = c.keyword and p.pin_code = c.pin_code
   ), hc as (
@@ -87,7 +100,7 @@ as $$
     select p.keyword, avg(p.paid::int) as paid, avg(p.express::int) as express
     from prev p join matched m on m.keyword = p.keyword and m.pin_code = p.pin_code group by p.keyword
   )
-  select public.top_n_cap(f),
+  select (select current_n from caps),
          (select count(distinct (run_id, pin_code, keyword)) from cur),
          (select count(*) from cur),
          (select count(distinct brand_display) filter (where brand_display <> '(no brand)') from cur),
@@ -175,7 +188,6 @@ as $$
 declare
   r record;
   rdays int := public.cycle_window_days();
-  cap int;
   weekly boolean;
   src jsonb;
 begin
@@ -183,9 +195,16 @@ begin
   weekly := public.f_cycle(f) is null and r.d2 - r.d1 + 1 > 31;
   src := case when public.f_cycle(f) is not null then f
               else f || jsonb_build_object('from', r.d1 - (rdays - 1), 'to', r.d2) end;
-  cap := public.top_n_cap(src, rdays - 1);  -- the smallest top N of every run feeding the trend, look-back included
   return query
-  with s as (select * from public.base_slots(src, rdays - 1) b where b.slot <= cap),
+  with base as materialized (
+         select * from public.base_slots(src, rdays - 1)
+       ), depth as (
+         select coalesce(min(coalesce(u.top_n, 10)), 10)::int as n
+         from public.runs u
+         where exists (select 1 from base b where b.run_id = u.run_id)
+       ), s as (
+         select b.* from base b cross join depth where b.slot <= depth.n
+       ),
   srch as (
     select run_id, pin_code, keyword, min(observed_at) as at, min(day) as day from s group by run_id, pin_code, keyword
   ),

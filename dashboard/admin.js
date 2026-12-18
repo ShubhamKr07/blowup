@@ -55,7 +55,7 @@ if (typeof window !== 'undefined' && window.Dash) {
     // after showing why. An update or delete that matched no row is either a refusal (no longer admin) or a row that
     // is already gone; the role tells which. Options: expectRows, refresh (redraw after a zero-row result), dup
     // (message for a duplicate key).
-    async function write(say, controls, query, { expectRows = true, refresh, dup } = {}) {
+    async function write(say, controls, query, { expectRows = true, refresh, dup, onSuccess } = {}) {
       controls.forEach((c) => { c.disabled = true; });
       say('Saving…');
       let res;
@@ -77,6 +77,7 @@ if (typeof window !== 'undefined' && window.Dash) {
         return null;
       }
       say('Saved.');
+      if (onSuccess) onSuccess(data || []);
       return data || [];
     }
 
@@ -260,11 +261,13 @@ if (typeof window !== 'undefined' && window.Dash) {
         const taken = list.value.data.find((a) => a.alias_key === key);
         const clash = () => `That name already maps to ${(taken && taken.brand) || 'another brand'}. Remove it first.`;
         if (taken) { s.say(clash(), true); return; }
-        if (await write(s.say, [btn], D.client.from('brand_aliases').insert({ alias_key: key, brand: brand.value.trim() }).select(), { expectRows: false, dup: clash })) again();
+        if (await write(s.say, [btn], D.client.from('brand_aliases').insert({ alias_key: key, brand: brand.value.trim() }).select(),
+          { expectRows: false, dup: clash, onSuccess: () => D.clearMetricCache?.() })) again();
       });
       const aliasRows = list.value.data.map((a) => el('tr', {}, el('td', { textContent: a.alias_key }), el('td', { textContent: a.brand }),
         el('td', {}, removeButton(`alias ${a.alias_key}`, async (btns) => {
-          if (await write(s.say, btns, D.client.from('brand_aliases').delete().eq('alias_key', a.alias_key).select(), { refresh })) again();
+          if (await write(s.say, btns, D.client.from('brand_aliases').delete().eq('alias_key', a.alias_key).select(),
+            { refresh, onSuccess: () => D.clearMetricCache?.() })) again();
         }))));
       const groupsEl = names.status === 'rejected'
         ? el('p', { className: 'state error', role: 'alert', textContent: D.errorText(names.reason) })

@@ -586,14 +586,17 @@ def new_run_id(t):
 
 def start_run(run_id, lock):
     started = now().isoformat(timespec="seconds")
+    cfg = load_config()
+    cycle = load_state().get("cycle", 0)
     try:
-        return run(get_lists(fresh=True), load_config(), run_id)
+        return run(get_lists(fresh=True), cfg, run_id)
     except Exception as exc:
         # A crash or a failed start shows in the runs table instead of vanishing. Counts are unknown here,
         # and an error never counts toward the breaker (it is not a Blinkit failure).
         append_record({"run_id": run_id, "start": started, "end": now().isoformat(timespec="seconds"),
                        "keywords": [], "pins": 0, "rows": 0, "status": "error", "blinkit_requests": 0,
-                       "nominatim_requests": 0, "left_out": [], "errors": 0, "error": repr(exc)})
+                       "nominatim_requests": 0, "left_out": [], "errors": 0, "error": repr(exc),
+                       "top_n": cfg["top_n"], "cycle": cycle})
         raise
     finally:
         lock.close()
@@ -1005,8 +1008,8 @@ def _t_tick():
 
     # A run that fails to start is recorded as an error and its slot marked failed, not retried.
     # The real start_run is used: selftest points SUPABASE_ENV at a missing file and there is no lists copy.
-    save_config({**DEFAULT_CONFIG, "enabled": True, "run_times": ["10:00"], "max_delay_min": 0})
-    update_state(plan=None)
+    save_config({**DEFAULT_CONFIG, "enabled": True, "top_n": 7, "run_times": ["10:00"], "max_delay_min": 0})
+    update_state(plan=None, cycle=4)
     try:
         tick(clock=lambda: at("10:01"), rng=fixed)
     except RuntimeError:
@@ -1015,7 +1018,8 @@ def _t_tick():
         raise AssertionError("expected RuntimeError from start_run")
     assert load_state()["plan"]["slots"]["10:00"]["status"] == "failed"
     last = json.loads((DIR / "runs.jsonl").read_text(encoding="utf-8").splitlines()[-1])
-    assert last["run_id"] == "2026-01-05_100100" and last["status"] == "error" and "lists" in last["error"]
+    assert (last["run_id"] == "2026-01-05_100100" and last["status"] == "error" and "lists" in last["error"]
+            and last["top_n"] == 7 and last["cycle"] == 4)
     assert lock_holder() is None                                          # the lock was released
     assert tick(clock=lambda: at("10:16"), rng=fixed) == "nothing due"
 

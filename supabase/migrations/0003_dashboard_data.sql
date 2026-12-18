@@ -15,6 +15,11 @@ as $$
            ' +', ' ', 'g'))
 $$;
 
+-- Date predicates in base_slots stay on the raw timestamptz column so PostgreSQL can use this index
+-- before the slots view parses sizes and normalises brands.
+create index results_observed_at on public.results (observed_at);
+create index results_brand_key on public.results (public.brand_key(brand));
+
 -- 4.2: the admin's corrections for names the rule cannot join (e.g. 'be minimalist' to 'Minimalist').
 create table public.brand_aliases (
   alias_key text primary key check (alias_key = public.brand_key(alias_key)),
@@ -27,7 +32,7 @@ grant select, insert, update, delete on table public.brand_aliases to authentica
 -- 4.3: every results column, plus what the metrics need. security_invoker: the view runs with the caller's
 -- permissions, so row level security on results and brand_aliases applies.
 create view public.slots with (security_invoker = true) as
-with names as (
+with names as materialized (
   -- the most frequent raw brand per key over all slots; ties: alphabetically first
   select distinct on (k) k, brand
   from (select public.brand_key(brand) as k, brand, count(*) as n
@@ -177,8 +182,9 @@ begin
   select * into r from public.f_range(f, lookback);
   return query
     select s.* from public.slots s
-    where (case when cyc is null then s.day between r.d1 and r.d2
-                else s.run_id in (select u.run_id from public.runs u where u.cycle = cyc) end)
+    where (s.observed_at >= (r.d1::timestamp without time zone at time zone 'Asia/Kolkata')
+           and s.observed_at < ((r.d2 + 1)::timestamp without time zone at time zone 'Asia/Kolkata'))
+      and (cyc is null or s.run_id in (select u.run_id from public.runs u where u.cycle = cyc))
       and (cardinality(regions) = 0 or s.region = any (regions))
       and (cardinality(pins) = 0 or s.pin_code = any (pins))
       and (cardinality(cats) = 0 or s.category = any (cats))
@@ -202,13 +208,16 @@ $$;
 -- 4.4: the filtered slots every metric works from: base_slots, keeping slot <= N.
 create function public.filtered_slots(f jsonb)
 returns setof public.slots
-language plpgsql
+language sql
 stable
 set search_path = ''
 as $$
-declare
-  n int := public.top_n_cap(f);
-begin
-  return query select b.* from public.base_slots(f) b where b.slot <= n;
-end;
+  with b as materialized (
+    select s.* from public.base_slots(f) s
+  ), cap as (
+    select coalesce(min(coalesce(r.top_n, 10)), 10)::int as n
+    from public.runs r
+    where exists (select 1 from b where b.run_id = r.run_id)
+  )
+  select b.* from b cross join cap where b.slot <= cap.n
 $$;

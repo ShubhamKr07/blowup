@@ -246,7 +246,7 @@ as $$
   from public.filtered_slots(f) s
   where s.merchant_store_id is not null
   group by s.pin_code, s.region, s.merchant_store_id, s.merchant_type
-  order by s.pin_code, count(*) desc, s.merchant_store_id
+  order by s.pin_code, count(*) desc, s.merchant_store_id, s.region, s.merchant_type
 $$;
 
 -- The filtered slots, newest first, one page at a time (page counts from 1; page_size at most 500). Every results
