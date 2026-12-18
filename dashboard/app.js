@@ -288,10 +288,10 @@ if (typeof window !== 'undefined') {
   Dash.disposeCharts = () => { Dash.charts.forEach((c) => c.dispose()); Dash.charts = []; };
 
   // spec: {id, title, columns: [{key, label, fmt}], option?: (rows) => echarts option, height?: (rows) => px,
-  //        withTable?: show the table under the chart, empty?: text, csvRows?: (rows) => rows}
+  //        withTable?: show the table under the chart, empty?: text, csvRows?: (rows) => rows, noCsv?: hide the page CSV, defId?: METRIC_DEFS key when it differs from id}
   Dash.card = (parent, spec) => {
     let rows = [], showTable = !spec.option, mine = 0, chart = null, watcher = null;
-    const def = window.METRIC_DEFS[spec.id] || '';
+    const def = window.METRIC_DEFS[spec.defId || spec.id] || '';
     const body = el('div', { className: 'body' });
     const defBox = el('p', { className: 'def', hidden: true }, def);
     const info = Dash.infoButton(defBox);
@@ -307,6 +307,7 @@ if (typeof window !== 'undefined') {
       defBox, body);
     parent.append(card);
     csv.hidden = true;
+    if (spec.noCsv) csv.remove();   // a card with its own download
 
     const message = (text, cls) => { body.replaceChildren(el('p', { className: 'state ' + cls, textContent: text })); };
 

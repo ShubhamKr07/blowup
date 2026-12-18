@@ -9,7 +9,7 @@ const F = typeof module !== 'undefined' ? require('./app.js') : window.Dash;
 const PALETTE = {
   organic: '#1757ac', paid: '#84b9f3', accent: '#f47230', grey: '#c2c2c2', ink: '#191919', muted: '#666666',
   categorical: ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'],
-  grid: '#e7e7e7', surface: '#ffffff', bar: '#257de0', red: '#ec4647', cheaper: '#00b894', premium: '#6a4ce2',   // diverging pair (two hues, grey at 1.00); the status red stays out
+  grid: '#e7e7e7', surface: '#ffffff', bar: '#257de0', red: '#ec4647', cheaper: '#0b9aa8', premium: '#a0602d',   // diverging pair: teal-cyan and brown, in no other palette here (validated); grey at 1.00; the status red stays out
   seq: ['#cce3fd', '#84b9f3', '#338ced', '#1b64be', '#0e3d7e'],   // one blue ramp for magnitude
   store: { express: '#1757ac', longtail: '#338ced', super_longtail: '#84b9f3', other: '#c2c2c2' },
 };
@@ -252,6 +252,17 @@ function discountBoxOption(rows, { highlight = '' } = {}) {
   });
 }
 
+// Colour of a price-index bar: grey at exactly 1.00 (at the market median, to two places), else cheaper or premium.
+const priceSide = (idx) => { const v = Math.round(num(idx) * 100) / 100; return v === 1 ? PALETTE.grey : v < 1 ? PALETTE.cheaper : PALETTE.premium; };
+// One unit's rows for the price chart: the n lowest and n highest by index (all when there are 2n or fewer), plus the
+// highlighted brand, ordered by index. m_price_index rows carry a unit; pass only that unit's.
+function selectPriceIndex(rows, unit, highlight = '', n = 10) {
+  const mine = rows.filter((r) => r.unit === unit).sort((a, b) => num(a.price_index) - num(b.price_index));
+  if (mine.length <= 2 * n) return mine;
+  const keep = new Set([...mine.slice(0, n), ...mine.slice(-n), ...mine.filter((r) => r.brand === highlight)]);
+  return mine.filter((r) => keep.has(r));
+}
+
 // Price: diverging bars around 1.00 (cheaper left, premium right), one chart per unit. rows = m_price_index for one unit.
 // Two hues with the sides named in the axis text, so the meaning is not colour alone; the status red is not used.
 function priceIndexOption(rows, { unit, highlight = '' }) {
@@ -268,7 +279,7 @@ function priceIndexOption(rows, { unit, highlight = '' }) {
     yAxis: { type: 'category', inverse: true, data: rows.map((r) => r.brand), axisLine: { onZero: true },
       axisLabel: { ...brandLabels(highlight), align: 'right' }, axisTick: { show: false }, position: 'left' },
     series: [{ type: 'bar', barMaxWidth: 20, data: rows.map((r) => ({ value: num(r.price_index) - 1,
-      itemStyle: { color: r.brand === highlight ? PALETTE.accent : num(r.price_index) < 1 ? PALETTE.cheaper : PALETTE.premium },
+      itemStyle: { color: r.brand === highlight ? PALETTE.accent : priceSide(r.price_index) },
       label: { position: num(r.price_index) < 1 ? 'left' : 'right' } })),
       label: { show: true, formatter: (p) => F.fmtNum(num(rows[p.dataIndex].price_index)), color: PALETTE.muted },
       markLine: { silent: true, symbol: 'none', lineStyle: { color: PALETTE.ink }, label: { formatter: '1.00', position: 'start' }, data: [{ xAxis: 0 }] } }],
@@ -277,6 +288,6 @@ function priceIndexOption(rows, { unit, highlight = '' }) {
 
 const chartsApi = { PALETTE, HATCH, barHeight, median, sosBarOption, sosHeatmapOption, adIntensityHeatmapOption,
   esc, cleanLabel, trendOption, paidByKeywordOption, paidByBrandOption, scatterOption, promotionMixOption, sumPromoByBrand,
-  storeMixOption, discountBoxOption, priceIndexOption };
+  storeMixOption, discountBoxOption, priceIndexOption, selectPriceIndex, PROMO_SEGMENTS };
 if (typeof module !== 'undefined') module.exports = chartsApi;
 if (typeof window !== 'undefined') window.Charts = chartsApi;

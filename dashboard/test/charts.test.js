@@ -287,3 +287,29 @@ test('cleanLabel strips rich-text markup characters and is used in canvas labels
   const sc = C.scatterOption([{ ...sos[0], brand: evil }]);
   assert.equal(sc.series[0].data[0].label.formatter(), 'XhlY');
 });
+
+test('diverging pair is in no other palette, and 1.00 is the neutral grey', () => {
+  const { cheaper, premium, grey } = C.PALETTE;
+  const used = [...C.PALETTE.categorical, ...C.PALETTE.series, ...C.PROMO_SEGMENTS.map((g) => g.color), C.PALETTE.accent, C.PALETTE.red,
+    C.PALETTE.organic, C.PALETTE.paid, ...C.PALETTE.seq, ...Object.values(C.PALETTE.store), C.PALETTE.bar];
+  assert.ok(!used.includes(cheaper) && !used.includes(premium));
+  const rows = [{ brand: 'Lo', price_index: 0.9 }, { brand: 'Mid', price_index: 1.004 }, { brand: 'Hi', price_index: 1.2 }];
+  const d = C.priceIndexOption(rows, { unit: 'ml' }).series[0].data;
+  assert.deepEqual(d.map((x) => x.itemStyle.color), [cheaper, grey, premium]);
+  assert.equal(C.priceIndexOption(rows, { unit: 'ml' }).series[0].label.show, true);   // value labels stay (contrast)
+});
+
+test('selectPriceIndex keeps the 10 cheapest and 10 priciest, the highlighted brand, ordered by index', () => {
+  const rows = Array.from({ length: 30 }, (_, i) => ({ brand: 'B' + i, unit: 'ml', price_index: 0.5 + i * 0.05 }));
+  rows.push({ brand: 'G', unit: 'g', price_index: 1 });
+  const names = (r) => r.map((x) => x.brand);
+  const out = C.selectPriceIndex(rows, 'ml');
+  assert.equal(out.length, 20);
+  assert.deepEqual(names(out), [...names(rows).slice(0, 10), ...names(rows).slice(20, 30)]);   // both ends, none of the middle
+  const withHl = C.selectPriceIndex(rows.slice().reverse(), 'ml', 'B15');
+  assert.equal(withHl.length, 21);
+  assert.deepEqual(names(withHl).slice(10, 11), ['B15']);
+  assert.ok(withHl.every((r, i) => !i || r.price_index >= withHl[i - 1].price_index));
+  assert.equal(C.selectPriceIndex(rows, 'g').length, 1);
+  assert.equal(C.selectPriceIndex(rows.slice(0, 20), 'ml').length, 20);                        // 20 or fewer: all
+});

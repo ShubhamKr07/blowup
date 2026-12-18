@@ -217,3 +217,9 @@ test('comparisonText at cycle 0 has no previous cycle', () => {
   const d = A.defaultFilters(TODAY);
   assert.equal(A.comparisonText({ ...d, preset: 'cycle', cycle: 0 }), 'cycle 0 (no previous cycle)');
 });
+
+test('csvText guard covers tab and CR prefixes, and guard plus quoting', () => {
+  const cols = [{ key: 'a', label: 'A' }];
+  const out = A.csvText(cols, [{ a: '\tx' }, { a: '\rx' }, { a: '=a,b' }]);
+  assert.equal(out, "﻿A\r\n'\tx\r\n\"'\rx\"\r\n\"'=a,b\"\r\n");
+});

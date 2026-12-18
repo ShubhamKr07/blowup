@@ -151,16 +151,16 @@
 
     const index = rpcF('m_price_index');
     for (const unit of ['ml', 'g']) {
-      card(g, { id: 'price_index', title: `Price index per 100 ${unit}`, half: true, empty: `No brand with a priced pack in ${unit} in this range`, columns: [
-        { key: 'brand', label: 'Brand' }, { key: 'price_index', label: 'Price index', fmt: 'num' }, { key: 'median_unit_price', label: `Median ₹ per 100 ${unit}`, fmt: 'rupee' },
+      card(g, { id: `price_index_${unit}`, defId: 'price_index', title: `Price index per 100 ${unit}`, half: true, empty: `No brand with a priced pack in ${unit} in this range`, columns: [
+        { key: 'brand', label: 'Brand' }, { key: 'unit', label: 'Unit' }, { key: 'price_index', label: 'Price index', fmt: 'num' }, { key: 'median_unit_price', label: `Median ₹ per 100 ${unit}`, fmt: 'rupee' },
         { key: 'priced_slots', label: 'Priced slots', fmt: 'int' }, { key: 'left_out_slots', label: 'Left out', fmt: 'int' }],
         option: (rows) => C.priceIndexOption(rows, { unit, highlight: hl() }), height: (rows) => C.barHeight(rows.length),
-      }).show(index.then((rows) => rows.filter((r) => r.unit === unit).slice(0, 20)));
+      }).show(index.then((rows) => C.selectPriceIndex(rows, unit, hl())));
     }
 
-    const place = () => (window.Dash.state.region ? 'PIN' : 'Region');
-    card(g, { id: 'pack_size', title: 'Most common pack size by keyword and ' + place().toLowerCase(), columns: [
-      { key: 'keyword', label: 'Keyword' }, { key: 'place', label: place() }, { key: 'pack_size', label: 'Most common pack' },
+    const place = window.Dash.state.region ? 'PIN' : 'Region';
+    card(g, { id: 'pack_size', title: 'Most common pack size by keyword and ' + place.toLowerCase(), columns: [
+      { key: 'keyword', label: 'Keyword' }, { key: 'place', label: place }, { key: 'pack_size', label: 'Most common pack' },
       { key: 'pack_slots', label: 'Slots', fmt: 'int' }, { key: 'cell_slots', label: 'Slots in cell', fmt: 'int' }, { key: 'share', label: 'Share', fmt: 'pct' }],
     }).show(rpcF('m_pack_size'));
 
@@ -201,8 +201,8 @@
   const PAGE = 50, CSV_PAGE = 500, CSV_MAX = 50000;
 
   // m_explore pages itself (page, page_size up to 500), so it is called directly, not through Dash.rpc's range paging.
-  const explorePage = async (page, size) => {
-    const { data, error } = await window.Dash.client.rpc('m_explore', { f: f(), page, page_size: size });
+  const explorePage = async (page, size, filter = f()) => {
+    const { data, error } = await window.Dash.client.rpc('m_explore', { f: filter, page, page_size: size });
     if (error) throw error;
     return data;
   };
@@ -211,34 +211,54 @@
     let page = 1, cancelled = false, busy = false;
     const idle = 'Download CSV (up to 50,000 rows)';
     const status = el('span', {});
-    const prev = el('button', { type: 'button', textContent: 'Previous', onclick: () => { page -= 1; load(); } });
-    const next = el('button', { type: 'button', textContent: 'Next', onclick: () => { page += 1; load(); } });
+    let shown = false;
+    const prev = el('button', { type: 'button', textContent: 'Previous', onclick: () => go(page - 1) });
+    const next = el('button', { type: 'button', textContent: 'Next', onclick: () => go(page + 1) });
     const download = el('button', { type: 'button', textContent: idle, onclick: () => { if (busy) cancelled = true; else downloadAll(); } });
-    const c = card(panel, { id: 'explore', title: 'Slots', columns: EXPLORE_COLUMNS });
+    const c = card(panel, { id: 'explore', title: 'Slots', columns: EXPLORE_COLUMNS, noCsv: true });   // the big download below replaces the one-page CSV
     c.body.before(el('div', { className: 'pager' }, prev, status, next, download));
 
-    function load() {
-      prev.disabled = page === 1;
-      status.textContent = `Page ${page}`;
-      c.show(explorePage(page, PAGE).then((data) => { next.disabled = data.length < PAGE; return data; }));
+    // Buttons stay off while a page loads. A failed page keeps the old one on screen and its number; an empty page after Next
+    // means the last page was full, so step back and keep Next off.
+    async function go(target) {
+      prev.disabled = next.disabled = true;
+      status.textContent = `Loading page ${target}…`;
+      try {
+        const data = await explorePage(target, PAGE);
+        if (!data.length && shown) { status.textContent = `Page ${page}`; prev.disabled = page === 1; return; }
+        page = target;
+        shown = true;
+        c.show(Promise.resolve(data));
+        status.textContent = `Page ${page}`;
+        prev.disabled = page === 1;
+        next.disabled = data.length < PAGE;
+      } catch (err) {
+        if (window.Dash.classifyError(err) === 'auth') return window.Dash.sessionLost();
+        if (!shown) c.show(Promise.reject(err));
+        status.textContent = `Page ${page}. ${window.Dash.errorText(err)}`;
+        prev.disabled = page === 1 || !shown;
+        next.disabled = !shown;
+      }
     }
 
     async function downloadAll() {
       const all = [];
+      const fixed = f();   // one filter for every page, so the file is one consistent set
       busy = true; cancelled = false;
       try {
-        for (let p = 1; all.length < CSV_MAX && !cancelled; p += 1) {
+        // a filter or tab change rebuilds the panel, which detaches this button: cancel then
+        for (let p = 1; all.length < CSV_MAX && !cancelled && download.isConnected; p += 1) {
           download.textContent = `Downloading ${fmtInt(all.length)} rows. Click to cancel`;
-          const data = await explorePage(p, CSV_PAGE);
+          const data = await explorePage(p, CSV_PAGE, fixed);
           all.push(...data);
           if (data.length < CSV_PAGE) break;
         }
-        if (cancelled) { download.textContent = 'Cancelled'; return; }
+        if (cancelled || !download.isConnected) { download.textContent = 'Cancelled'; return; }
         const rows = all.slice(0, CSV_MAX);
         if (!rows.length) { download.textContent = 'Nothing to download'; return; }
         const columns = Object.keys(rows[0]).map((key) => ({ key, label: key }));
         window.Dash.download(`explore_${window.Dash.fileTag(window.Dash.state)}.csv`, window.Dash.csvText(columns, rows));
-        download.textContent = `Downloaded ${fmtInt(rows.length)} rows`;
+        download.textContent = `Downloaded ${fmtInt(rows.length)} rows` + (rows.length >= CSV_MAX ? ' (limit reached — narrow the filters for the rest)' : '');
       } catch (err) {
         if (window.Dash.classifyError(err) === 'auth') return window.Dash.sessionLost();
         download.textContent = window.Dash.errorText(err);
@@ -248,6 +268,6 @@
       }
     }
 
-    load();
+    go(1);
   };
 })();
