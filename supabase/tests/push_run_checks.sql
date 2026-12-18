@@ -75,6 +75,19 @@ begin
   n := public.push_run(test_run, jsonb_build_array(row1, row2));
   assert n = 2 and (select not files_missing from public.runs where run_id = test_id),
     'full push: files_missing not cleared';
+
+  -- 6. top_n is stored from the run record, and a re-push updates it.
+  assert (select top_n is null from public.runs where run_id = test_id), 'top_n: a record without top_n gave a value';
+  n := public.push_run(test_run || '{"top_n": 7}', jsonb_build_array(row1, row2));
+  assert (select top_n = 7 from public.runs where run_id = test_id), 'top_n push: top_n not stored';
+  n := public.push_run(test_run || '{"top_n": 5}', jsonb_build_array(row1, row2));
+  assert (select top_n = 5 from public.runs where run_id = test_id), 'top_n re-push: top_n not updated';
+
+  -- 7. cycle is stored from the run record, and a re-push updates it.
+  n := public.push_run(test_run || '{"cycle": 3}', jsonb_build_array(row1, row2));
+  assert (select cycle = 3 from public.runs where run_id = test_id), 'cycle push: cycle not stored';
+  n := public.push_run(test_run || '{"cycle": 4}', jsonb_build_array(row1, row2));
+  assert (select cycle = 4 from public.runs where run_id = test_id), 'cycle re-push: cycle not updated';
 end $$;
 
 delete from public.runs where run_id = 'test-push_run-checks';
