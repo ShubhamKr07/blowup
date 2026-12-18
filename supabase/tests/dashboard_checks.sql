@@ -22,6 +22,16 @@ $$;
 delete from public.runs where run_id like 'test-dash-%';  -- its results go with it (on delete cascade)
 delete from public.brand_aliases where alias_key = 'tz be minimalist';
 
+-- R falls back to 18 days until a cycle has completed (checked here, before the fixture adds completed cycles; skipped
+-- on a database whose real runs already include a completed cycle).
+do $$
+begin
+  if exists (select 1 from public.runs where cycle < (select max(cycle) from public.runs)) then
+    raise notice 'skipped: this database already has a completed cycle (R = %)', public.cycle_window_days();
+  else
+    assert public.cycle_window_days() = 18, 'R must be 18 until a cycle has completed';
+  end if;
+end $$;
 -- Fixture (hand-computed expected values in the checks below refer to these rows).
 -- test-dash-1 (cycle 901, top N 10): four searches in January 2020; test-dash-1b (cycle 901) has no rows and only
 -- makes cycle 901 span 10 to 16 January (7 days). test-dash-top2 (cycle 902, top N 2): one search in February.
@@ -271,6 +281,233 @@ begin
   assert not has_table_privilege('anon', 'public.brand_aliases', 'insert'), 'anon cannot insert brand_aliases';
 end $$;
 
+-- m_kpis (spec 4.4a, 4.5): headline numbers from every slot of the period, shares keyword-balanced (rule 1),
+-- changes like for like on matched keyword x PIN pairs (rule 2), coverage counts (rule 3).
+-- January 2020 against December 2019 (the 31 days before). Keywords: kw1 (S1, S3, S4: 12 slots) and kw2 (S2: 3 slots).
+do $$
+declare
+  jan constant jsonb := '{"from": "2020-01-01", "to": "2020-01-31"}';
+  k record;
+  c record;
+begin
+  select * into k from public.m_kpis(jan);
+  assert k.top_n = 10, 'm_kpis: top_n';
+  assert k.searches = 4 and k.slots = 15 and k.brands = 5, 'm_kpis: searches, slots, brands';
+  -- Paid slots: kw1 3 of 12, kw2 1 of 3. The keyword-balanced share is (1/4 + 1/3) / 2 = 7/24, not the pooled 4/15.
+  assert pg_temp.near(k.paid_share, 7.0 / 24), 'm_kpis: paid share is the mean over keywords';
+  assert abs(k.paid_share - 4.0 / 15) > 0.01, 'm_kpis: paid share must differ from the pooled ratio here';
+  -- Express slots: kw1 6 of 12, kw2 2 of 3: (1/2 + 2/3) / 2 = 7/12.
+  assert pg_temp.near(k.express_share, 7.0 / 12), 'm_kpis: express share is the mean over keywords';
+  -- Matched pairs: only (kw1, 900001) was searched in both periods (S1 in January, S0 in December).
+  assert k.matched_pairs = 1 and k.matched_keywords = 1 and k.current_pairs = 4 and k.current_keywords = 2,
+    'm_kpis: coverage is 1 of 2 keywords and 1 of 4 pairs';
+  -- On that pair alone: January S1 paid 1 of 4, express 2 of 4; December S0 paid 1 of 2, express 2 of 2.
+  assert pg_temp.near(k.lfl_paid_share, 0.25) and pg_temp.near(k.lfl_paid_share_prev, 0.5)
+         and pg_temp.near(k.paid_share_change, -0.25), 'm_kpis: like-for-like paid share';
+  assert pg_temp.near(k.lfl_express_share, 0.5) and pg_temp.near(k.lfl_express_share_prev, 1)
+         and pg_temp.near(k.express_share_change, -0.5), 'm_kpis: like-for-like express share';
+
+  -- The same two periods chosen as cycle 901 against cycle 900.
+  select * into c from public.m_kpis('{"cycle": 901}');
+  assert c.slots = 15 and pg_temp.near(c.paid_share, k.paid_share) and pg_temp.near(c.paid_share_change, -0.25)
+         and c.matched_pairs = 1 and c.current_pairs = 4, 'm_kpis: cycle 901 against 900';
+
+  -- No overlap: 16 January (S4: kw1, PIN 900003) against 15 January (nothing): changes empty, headline still there.
+  select * into k from public.m_kpis('{"from": "2020-01-16", "to": "2020-01-16"}');
+  assert k.slots = 5 and k.current_pairs = 1 and k.matched_pairs = 0 and k.matched_keywords = 0, 'm_kpis: no overlap coverage';
+  assert k.paid_share_change is null and k.express_share_change is null and k.lfl_paid_share is null, 'm_kpis: no overlap, no change';
+  assert pg_temp.near(k.paid_share, 0.2) and pg_temp.near(k.express_share, 0.4), 'm_kpis: no overlap, headline stays';
+
+  -- January plus February: N falls to 2 and every number counts slots 1 and 2 only (5 searches, 10 slots).
+  select * into k from public.m_kpis('{"from": "2020-01-01", "to": "2020-02-29"}');
+  assert k.top_n = 2 and k.searches = 5 and k.slots = 10, 'm_kpis: N = 2 over January and February';
+  -- A range with no slots: zeros, ratios null.
+  select * into k from public.m_kpis('{"from": "2020-06-01", "to": "2020-06-30"}');
+  assert k.slots = 0 and k.paid_share is null and k.express_share is null and k.top_n = 10 and k.current_keywords = 0,
+    'm_kpis: empty range';
+  perform pg_temp.expect_error('select * from public.m_kpis(''{}'')', 'Filters need "from" and "to" dates (YYYY-MM-DD).');
+end $$;
+
+-- m_sos_by_brand, keyword-balanced (rule 1). Per keyword (slots in kw1 = 12, in kw2 = 3):
+-- Alpha 4 and 1, Beta 3 and 1, Dot & Key 2 and 1, Gamma 1 and 0, Minimalist 2 and 0 (alias joined).
+-- SoS = mean of the per-keyword shares: Alpha (4/12 + 1/3)/2 = 1/3, Beta (3/12 + 1/3)/2 = 7/24, Dot & Key
+-- (2/12 + 1/3)/2 = 1/4, Gamma 1/24, Minimalist 1/12 (the pooled ratios would be 5/15, 4/15, 3/15, 1/15, 2/15).
+-- Weighted (sum of 1/slot, per keyword: all slots 372/60 in kw1 and 110/60 in kw2): Alpha (130/372 + 3/11)/2 ...
+do $$
+declare
+  jan constant jsonb := '{"from": "2020-01-01", "to": "2020-01-31"}';
+  a record;
+  b record;
+begin
+  assert array(select brand from public.m_sos_by_brand(jan))
+         = array['Tz Alpha', 'Tz Beta', 'Tz Dot & Key', 'Tz Minimalist', 'Tz Gamma'], 'm_sos_by_brand: order by slots';
+  select * into a from public.m_sos_by_brand(jan) where brand = 'Tz Alpha';
+  assert a.slots = 5 and a.organic_slots = 3 and a.paid_slots = 2 and a.total_slots = 15 and a.keywords = 2,
+    'm_sos_by_brand: Alpha counts are plain totals';
+  assert pg_temp.near(a.sos, 1.0 / 3) and pg_temp.near(a.organic_sos, 0.25) and pg_temp.near(a.paid_sos, 1.0 / 12),
+    'm_sos_by_brand: Alpha SoS (organic 1/4, paid 1/12)';
+  assert pg_temp.near(a.weighted_sos, (130.0 / 372 + 3.0 / 11) / 2), 'm_sos_by_brand: Alpha weighted SoS';
+  select * into b from public.m_sos_by_brand(jan) where brand = 'Tz Beta';
+  assert b.slots = 4 and b.organic_slots = 2 and b.paid_slots = 2, 'm_sos_by_brand: Beta counts';
+  assert pg_temp.near(b.sos, 7.0 / 24) and abs(b.sos - 4.0 / 15) > 0.01, 'm_sos_by_brand: Beta SoS is 7/24, not the pooled 4/15';
+  assert pg_temp.near(b.organic_sos, 1.0 / 12) and pg_temp.near(b.paid_sos, 5.0 / 24), 'm_sos_by_brand: Beta organic 1/12, paid 5/24';
+  assert pg_temp.near(b.weighted_sos, (110.0 / 372 + 6.0 / 11) / 2), 'm_sos_by_brand: Beta weighted SoS';
+  assert (select pg_temp.near(sos, 0.25) and pg_temp.near(weighted_sos, (45.0 / 372 + 2.0 / 11) / 2) and organic_slots = 3 and paid_slots = 0
+          from public.m_sos_by_brand(jan) where brand = 'Tz Dot & Key'), 'm_sos_by_brand: Dot & Key (names joined)';
+  assert (select pg_temp.near(sos, 1.0 / 24) and pg_temp.near(weighted_sos, (60.0 / 372) / 2)
+          from public.m_sos_by_brand(jan) where brand = 'Tz Gamma'), 'm_sos_by_brand: Gamma';
+  assert (select slots = 2 and pg_temp.near(sos, 1.0 / 12) and pg_temp.near(weighted_sos, (27.0 / 372) / 2)
+          from public.m_sos_by_brand(jan) where brand = 'Tz Minimalist'), 'm_sos_by_brand: alias joined into Minimalist';
+  assert (select pg_temp.near(sum(sos), 1) and pg_temp.near(sum(weighted_sos), 1) and pg_temp.near(sum(organic_sos) + sum(paid_sos), 1)
+          from public.m_sos_by_brand(jan)), 'm_sos_by_brand: brand shares add up to 1';
+  assert (select bool_and(pg_temp.near(sos, organic_sos + paid_sos)) from public.m_sos_by_brand(jan)),
+    'm_sos_by_brand: organic plus paid is SoS';
+  -- With one keyword filtered every rule gives the plain definition: Alpha 4 of 12, Beta 3 of 12.
+  assert (select keywords = 1 and pg_temp.near(sos, 4.0 / 12) from public.m_sos_by_brand(jan || '{"keywords": ["tz kw1"]}') where brand = 'Tz Alpha'),
+    'm_sos_by_brand: one keyword gives the plain share';
+  assert (select pg_temp.near(sos, 0.25) from public.m_sos_by_brand(jan || '{"keywords": ["tz kw1"]}') where brand = 'Tz Beta'),
+    'm_sos_by_brand: one keyword, Beta';
+  assert (select pg_temp.near(sos, 1.0 / 3) from public.m_sos_by_brand('{"cycle": 901}') where brand = 'Tz Alpha'),
+    'm_sos_by_brand: by cycle';
+  assert (select sum(slots) = 10 from public.m_sos_by_brand('{"from": "2020-01-01", "to": "2020-02-29"}')),
+    'm_sos_by_brand: N = 2 counts 10 slots';
+end $$;
+
+-- m_sos_by_region: brand x region; brand x PIN when exactly one region is filtered. Keyword-balanced within the cell.
+-- TzR1 has kw1 7 slots (S1, S3) and kw2 3 slots; TzR2 has kw1 5 slots (S4).
+do $$
+declare
+  jan constant jsonb := '{"from": "2020-01-01", "to": "2020-01-31"}';
+begin
+  assert (select count(*) = 8 and min(place_kind) = 'region' and max(place_kind) = 'region'
+          from public.m_sos_by_region(jan)), 'm_sos_by_region: 8 brand-region rows';
+  assert (select slots = 4 and place_slots = 10 and keywords = 2 and pg_temp.near(sos, (3.0 / 7 + 1.0 / 3) / 2)
+          from public.m_sos_by_region(jan) where brand = 'Tz Alpha' and place = 'TzR1'), 'm_sos_by_region: Alpha in TzR1 is 8/21';
+  assert (select slots = 1 and place_slots = 5 and keywords = 1 and pg_temp.near(sos, 0.2)
+          from public.m_sos_by_region(jan) where brand = 'Tz Alpha' and place = 'TzR2'), 'm_sos_by_region: Alpha in TzR2';
+  assert (select slots = 2 and pg_temp.near(sos, 0.4)
+          from public.m_sos_by_region(jan) where brand = 'Tz Minimalist' and place = 'TzR2'), 'm_sos_by_region: alias joined';
+  assert (select pg_temp.near(sum(sos), 1) from public.m_sos_by_region(jan) where place = 'TzR1'), 'm_sos_by_region: a region adds up to 1';
+  -- Exactly one region: PINs. PIN 900001: kw1 4 slots (S1), kw2 3 slots (S2); PIN 900002: kw1 3 slots (S3).
+  assert (select count(*) = 6 and min(place_kind) = 'pin' and max(place_kind) = 'pin'
+          from public.m_sos_by_region(jan || '{"regions": ["TzR1"]}')), 'm_sos_by_region: one region gives PINs';
+  assert (select slots = 3 and place_slots = 7 and pg_temp.near(sos, (2.0 / 4 + 1.0 / 3) / 2)
+          from public.m_sos_by_region(jan || '{"regions": ["TzR1"]}') where brand = 'Tz Alpha' and place = '900001'),
+    'm_sos_by_region: Alpha in PIN 900001 is 5/12';
+  assert (select pg_temp.near(sos, 1.0 / 3) and keywords = 1
+          from public.m_sos_by_region(jan || '{"regions": ["TzR1"]}') where brand = 'Tz Alpha' and place = '900002'),
+    'm_sos_by_region: Alpha in PIN 900002';
+  assert (select min(place_kind) = 'region' from public.m_sos_by_region(jan || '{"regions": ["TzR1", "TzR2"]}')),
+    'm_sos_by_region: two regions stay regions';
+end $$;
+
+-- m_sos_trend (rule 4). R = 7 here (cycle_window_days: the latest completed cycle is 901, 10 to 16 January).
+-- Each point takes, per keyword x PIN pair, its latest search in the R days ending on it, then keyword-balanced shares.
+do $$
+declare
+  brands constant text[] := array['Tz Alpha', 'Tz Gamma', 'Tz Nobody'];
+  jan constant jsonb := '{"from": "2020-01-02", "to": "2020-02-01"}';
+begin
+  assert public.latest_cycle() = 902 and public.cycle_days(901) = 7 and public.cycle_days(900) = 1
+         and public.cycle_days(999999) is null, 'cycle helpers';
+  assert public.cycle_window_days() = 7, 'R is the length of the latest completed cycle (901: 7 days)';
+
+  -- 31 days (2 January to 1 February): points on the 10th, 14th, 16th (days with slots).
+  assert (select count(*) = 9 from public.m_sos_trend(jan, brands)), 'm_sos_trend: 3 days x 3 brands';
+  -- 10th: S1 (kw1, 4 slots) and S2 (kw2, 3 slots): Alpha (2/4 + 1/3)/2 = 5/12.
+  assert (select slots = 3 and period_slots = 7 and keywords_covered = 2 and pg_temp.near(sos, 5.0 / 12)
+          from public.m_sos_trend(jan, brands) where period = date '2020-01-10' and brand = 'Tz Alpha'), 'm_sos_trend: Alpha on the 10th';
+  -- 14th (India day, not the UTC day): S1, S2 still inside the window, plus S3: kw1 7 slots, kw2 3. Alpha (3/7 + 1/3)/2.
+  assert (select slots = 4 and period_slots = 10 and pg_temp.near(sos, (3.0 / 7 + 1.0 / 3) / 2)
+          from public.m_sos_trend(jan, brands) where period = date '2020-01-14' and brand = 'Tz Alpha'), 'm_sos_trend: Alpha on the 14th';
+  assert (select slots = 1 and pg_temp.near(sos, 1.0 / 14)
+          from public.m_sos_trend(jan, brands) where period = date '2020-01-14' and brand = 'Tz Gamma'), 'm_sos_trend: Gamma on the 14th';
+  -- 16th: S4 joins: kw1 12 slots, kw2 3. Alpha (4/12 + 1/3)/2 = 1/3; Gamma (1/12)/2 = 1/24.
+  assert (select slots = 5 and period_slots = 15 and pg_temp.near(sos, 1.0 / 3)
+          from public.m_sos_trend(jan, brands) where period = date '2020-01-16' and brand = 'Tz Alpha'), 'm_sos_trend: Alpha on the 16th';
+  assert (select pg_temp.near(sos, 1.0 / 24) from public.m_sos_trend(jan, brands) where period = date '2020-01-16' and brand = 'Tz Gamma'),
+    'm_sos_trend: Gamma on the 16th';
+  assert (select slots = 0 and sos = 0 and keywords_covered = 2 from public.m_sos_trend(jan, brands)
+          where period = date '2020-01-16' and brand = 'Tz Nobody'), 'm_sos_trend: a brand with no slots gets 0';
+
+  -- The window reaches back before "from": 12 to 31 January still sees S1 and S2 (10 January) on the 14th.
+  assert (select count(*) = 6 and bool_and(period in (date '2020-01-14', date '2020-01-16'))
+          from public.m_sos_trend('{"from": "2020-01-12", "to": "2020-01-31"}', brands)), 'm_sos_trend: points are inside the range';
+  assert (select pg_temp.near(sos, (3.0 / 7 + 1.0 / 3) / 2)
+          from public.m_sos_trend('{"from": "2020-01-12", "to": "2020-01-31"}', brands)
+          where period = date '2020-01-14' and brand = 'Tz Alpha'), 'm_sos_trend: look-back before from';
+
+  -- With a cycle the points are the days of that cycle.
+  assert (select count(*) = 9 and pg_temp.near(max(sos) filter (where brand = 'Tz Alpha' and period = date '2020-01-16'), 1.0 / 3)
+          from public.m_sos_trend('{"cycle": 901}', brands)), 'm_sos_trend: by cycle';
+
+  -- 32 days (1 January to 1 February): per ISO week, at the week's end. Week of 6 January ends on the 12th (S1, S2:
+  -- Alpha 5/12). Week of 13 January ends on the 19th: the window (13 to 19) has lost S1 and S2, so only S3 and S4 are
+  -- read: kw1 8 slots, one keyword covered, Alpha 2/8, Gamma 1/8.
+  assert (select count(*) = 6 from public.m_sos_trend('{"from": "2020-01-01", "to": "2020-02-01"}', brands)),
+    'm_sos_trend: 32 days gives 2 weeks x 3 brands';
+  assert (select slots = 3 and keywords_covered = 2 and pg_temp.near(sos, 5.0 / 12)
+          from public.m_sos_trend('{"from": "2020-01-01", "to": "2020-02-01"}', brands)
+          where period = date '2020-01-12' and brand = 'Tz Alpha'), 'm_sos_trend: week ending the 12th';
+  assert (select slots = 2 and period_slots = 8 and keywords_covered = 1 and pg_temp.near(sos, 0.25)
+          from public.m_sos_trend('{"from": "2020-01-01", "to": "2020-02-01"}', brands)
+          where period = date '2020-01-19' and brand = 'Tz Alpha'), 'm_sos_trend: week ending the 19th, window has lost S1 and S2';
+  assert (select pg_temp.near(sos, 0.125) from public.m_sos_trend('{"from": "2020-01-01", "to": "2020-02-01"}', brands)
+          where period = date '2020-01-19' and brand = 'Tz Gamma'), 'm_sos_trend: Gamma in the week ending the 19th';
+end $$;
+
+-- m_sos_trend, April: the pair kw1/900001 is searched on 1 April (A) and again on 3 April (C); kw2 at 900002 on the
+-- 2nd (B); kw2 at 900003 on the 12th (D). Brands Alpha, Beta, Gamma; R = 7.
+do $$
+declare
+  brands constant text[] := array['Tz Alpha', 'Tz Beta', 'Tz Gamma'];
+  apr constant jsonb := '{"from": "2020-04-01", "to": "2020-04-30"}';
+begin
+  assert (select count(*) = 12 from public.m_sos_trend(apr, brands)), 'April: 4 points x 3 brands';
+  -- 1 April: A only (kw1): Alpha 1/2, Beta 1/2.
+  assert (select keywords_covered = 1 and period_slots = 2 and pg_temp.near(sos, 0.5)
+          from public.m_sos_trend(apr, brands) where period = date '2020-04-01' and brand = 'Tz Alpha'), 'April 1: Alpha';
+  assert (select sos = 0 from public.m_sos_trend(apr, brands) where period = date '2020-04-01' and brand = 'Tz Gamma'), 'April 1: Gamma';
+  -- 2 April: A (kw1) and B (kw2): Alpha (1/2 + 1/2)/2, Beta (1/2 + 0)/2, Gamma (0 + 1/2)/2.
+  assert (select keywords_covered = 2 and period_slots = 4 and pg_temp.near(sos, 0.5)
+          from public.m_sos_trend(apr, brands) where period = date '2020-04-02' and brand = 'Tz Alpha'), 'April 2: Alpha';
+  assert (select pg_temp.near(sos, 0.25) from public.m_sos_trend(apr, brands) where period = date '2020-04-02' and brand = 'Tz Beta'), 'April 2: Beta';
+  -- 3 April: C replaces A for the pair (latest reading), B stays: Alpha (0 + 1/2)/2, Beta (1/2 + 0)/2, Gamma (1/2 + 1/2)/2.
+  assert (select slots = 1 and period_slots = 4 and pg_temp.near(sos, 0.25)
+          from public.m_sos_trend(apr, brands) where period = date '2020-04-03' and brand = 'Tz Alpha'), 'April 3: Alpha (A no longer counts)';
+  assert (select pg_temp.near(sos, 0.5) from public.m_sos_trend(apr, brands) where period = date '2020-04-03' and brand = 'Tz Gamma'), 'April 3: Gamma';
+  -- 12 April: the window (6 to 12) has lost A, B and C; only D is read: kw2, Alpha 1/2, Beta 1/2.
+  assert (select keywords_covered = 1 and period_slots = 2 and pg_temp.near(sos, 0.5)
+          from public.m_sos_trend(apr, brands) where period = date '2020-04-12' and brand = 'Tz Beta'), 'April 12: only D is left';
+  -- Weekly (1 April to 2 May): points 5 April (reads B and C, same as the 3rd) and 12 April.
+  assert (select count(*) = 6 and min(period) = date '2020-04-05' and max(period) = date '2020-04-12'
+          from public.m_sos_trend('{"from": "2020-04-01", "to": "2020-05-02"}', brands)), 'April weekly: two points';
+  assert (select pg_temp.near(sos, 0.25) from public.m_sos_trend('{"from": "2020-04-01", "to": "2020-05-02"}', brands)
+          where period = date '2020-04-05' and brand = 'Tz Alpha'), 'April weekly: the 5th';
+end $$;
+
+-- m_filter_options and m_data_as_of.
+do $$
+declare
+  o record;
+begin
+  select * into o from public.m_filter_options('{"from": "2020-01-01", "to": "2020-01-31", "regions": ["TzR2"]}');
+  assert o.regions = array['TzR1', 'TzR2'], 'm_filter_options: regions (other filters ignored)';
+  assert o.pins = array['900001', '900002', '900003'], 'm_filter_options: pins';
+  assert o.categories = array['Tz C1', 'Tz C2'], 'm_filter_options: categories';
+  assert o.keywords = array['tz kw1', 'tz kw2'], 'm_filter_options: keywords';
+  assert o.merchant_types = array['express', 'longtail', 'super_longtail'], 'm_filter_options: merchant types (null left out)';
+  assert o.keyword_categories = '{"tz kw1": "Tz C1", "tz kw2": "Tz C2"}'::jsonb, 'm_filter_options: keyword to category';
+  select * into o from public.m_filter_options('{"cycle": 901}');
+  assert o.regions = array['TzR1', 'TzR2'] and o.keywords = array['tz kw1', 'tz kw2'], 'm_filter_options: by cycle';
+  select * into o from public.m_filter_options('{"from": "2020-06-01", "to": "2020-06-30"}');
+  assert o.regions = '{}' and o.keywords = '{}' and o.keyword_categories = '{}'::jsonb, 'm_filter_options: empty range gives empty lists';
+
+  insert into public.runs (run_id, status, pushed_at) values ('test-dash-asof', 'done', '2099-01-01T00:00:00Z');
+  assert (select data_as_of = timestamptz '2099-01-01T00:00:00Z' and latest_cycle = 902 from public.m_data_as_of()),
+    'm_data_as_of: latest push and newest cycle';
+  delete from public.runs where run_id = 'test-dash-asof';
+end $$;
 -- >>> NEW CHECKS GO ABOVE THIS LINE <<<
 
 delete from public.runs where run_id like 'test-dash-%';
