@@ -7,16 +7,19 @@ Listens on 127.0.0.1 only. Optional: PORT (default 8787); PORTAL_PASSWORD turns 
 import base64
 import csv
 import hmac
+import http.client
 import io
 import json
+import math
 import os
 import re
 import shlex
+import statistics
 import subprocess
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
@@ -37,6 +40,7 @@ from raw_response_model import COLUMNS  # noqa: E402
 SWEEP_SCRIPT = SCRIPT.parent / "scheduled_sweep.py"
 SWEEP_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}_\d{6}|all)\.(csv|json)$")
 PUSH_LOCK = threading.Lock()  # one portal push at a time
+DEFAULT_PACE = 1.25  # minutes per Blinkit request until 3 runs have shown the real pace
 
 PAGE = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Blinkit search runner</title>
@@ -320,6 +324,47 @@ def recent_runs(limit=100):
     return list(sweep.run_records().values())[::-1][:limit]
 
 
+def pace_min_per_request(records):
+    """Median of (run minutes / Blinkit requests) over the last 20 runs that are done and sent at least 5 requests
+    (records oldest first, as runs.jsonl keeps them). DEFAULT_PACE until there are 3 such runs."""
+    paces = []
+    for r in records:
+        try:
+            requests = r["blinkit_requests"]
+            minutes = (datetime.fromisoformat(r["end"]) - datetime.fromisoformat(r["start"])).total_seconds() / 60
+            if r["status"] == "done" and requests >= 5 and minutes > 0:
+                paces.append(minutes / requests)
+        except (KeyError, TypeError, ValueError):
+            continue  # an old or odd line is no evidence of the pace
+    paces = paces[-20:]
+    return round(statistics.median(paces), 2) if len(paces) >= 3 else DEFAULT_PACE
+
+
+def estimate(config, lists, pace):
+    """What a run and a day cost with these settings. The page computes the same numbers in
+    static/helpers.js; both are tested on blinkit_portal/test/estimate_cases.json."""
+    out_pins, out_terms = set(config["exclude_pins"]), set(config["exclude_keywords"])
+    pins = sum(1 for p in lists["pins"] if p["pin"] not in out_pins)
+    terms = sum(1 for k in lists["keywords"] if k["keyword"] not in out_terms)
+    per_run = min(config["keywords_per_run"], terms)
+    requests = per_run * pins
+    minutes = max(1, math.floor(requests * pace + 0.5)) if requests else 0
+    times = sorted(set(config["run_times"]))
+    n = len(times)
+    mins = [int(t[:2]) * 60 + int(t[3:]) for t in times]
+    gaps = [((mins[(i + 1) % n] - m) % 1440) or 1440 for i, m in enumerate(mins)]
+    gap = min(gaps) if n > 1 else 1440                      # the closest two run times, round the clock
+    delay, cap = config["max_delay_min"], config["daily_request_cap"]
+    per_day, want = requests * n, per_run * n
+    fit = cap // pins if pins else 0                         # term searches a day that fit under the limit
+    searches = min(want, fit)
+    return {"requests": requests, "minutes": minutes, "runs": n, "terms": terms, "pins": pins, "terms_per_run": per_run,
+            "per_day": per_day, "cap": cap, "over": per_day > cap, "want": want, "fit": fit, "searches_per_day": searches,
+            "per_keyword": searches / terms if terms else 0, "days": -(-terms // searches) if searches else 0,
+            "overlap": requests > 0 and n > 0 and minutes + delay > gap, "gap": gap,
+            "empty": terms == 0 or pins == 0, "delay_max": delay}
+
+
 def schedule_payload(lists_error=""):
     lists = None
     try:
@@ -335,11 +380,16 @@ def schedule_payload(lists_error=""):
     plan = state.get("plan")
     if plan and plan.get("date") != t.date().isoformat():
         plan = None
+    cfg = sweep.load_config()
+    pace = pace_min_per_request(list(sweep.run_records().values()))
+    running = sweep.lock_holder()  # with the sweep's progress: pins_done, pins_total, requests_used, started_at
+    if running is not None:
+        running = {**running, "stop_requested": sweep.stop_requested(running.get("run_id"))}
     return {
-        "config": sweep.load_config(), "lists": lists, "lists_error": lists_error,
-        "running": sweep.lock_holder(), "tripped": state.get("tripped"), "pause_until": pause,
+        "config": cfg, "lists": lists, "lists_error": lists_error,
+        "running": running, "tripped": state.get("tripped"), "pause_until": pause,
         "requests_today": state.get("requests", {}).get(t.date().isoformat(), 0),
-        "plan": plan,
+        "plan": plan, "pace_min_per_request": pace, "estimate": estimate(cfg, lists, pace) if lists else None,
         "runs": [{**r, "pushed": r["run_id"] in pushed, "files_missing": r["run_id"] in missing}
                  for r in recent_runs()],
     }
@@ -420,7 +470,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(415, json.dumps({"error": "Send JSON (Content-Type: application/json)."}))
         routes = {"/run": self.post_run, "/schedule": self.post_schedule, "/schedule/run": self.post_schedule_run,
                   "/schedule/resume": self.post_resume, "/schedule/reload": self.post_reload,
-                  "/schedule/push": self.post_push}
+                  "/schedule/push": self.post_push, "/schedule/stop": self.post_stop}
         if self.path not in routes:
             return self.send(404, json.dumps({"error": "Not found"}))
         try:
@@ -483,7 +533,15 @@ class Handler(BaseHTTPRequestHandler):
             proc = subprocess.Popen([PYTHON, str(SWEEP_SCRIPT), "--now"], cwd=OUT_DIR, stdout=out,
                                     stderr=subprocess.STDOUT, start_new_session=True)
         threading.Thread(target=proc.wait, daemon=True).start()  # reap it when it ends
-        self.send(200, json.dumps({"started": True}))
+        self.send(200, json.dumps({"started": True, "estimate": schedule_payload()["estimate"]}))
+
+    def post_stop(self, data):
+        """Ask the running sweep to stop before its next search. The request names the run that holds run.lock."""
+        holder = sweep.lock_holder()
+        if not holder or not holder.get("run_id"):
+            return self.send(409, json.dumps({"error": "No sweep is running."}))
+        sweep.request_stop(holder["run_id"])
+        self.send(200, json.dumps({**schedule_payload(), "stopping": True}))
 
     def post_resume(self, data):
         sweep.resume()
@@ -513,6 +571,160 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, json.dumps({**schedule_payload(), "message": message}))
 
 
+# ---- selftest: offline, in a temporary folder, with stand-in scripts instead of Blinkit ----------------------------
+# Run: .venv/bin/python blinkit_portal/portal.py --selftest
+HERE = Path(__file__).resolve().parent
+STAND_IN = '''import subprocess, sys, time
+q = sys.argv[1]
+print("stand-in", q, sys.argv[sys.argv.index("--max-pages") + 1] if "--max-pages" in sys.argv else "5", flush=True)
+if q == "fast":
+    open("response_fast_all_pages.csv", "w", encoding="utf-8-sig").write(
+        "Slot,Product,Brand,Selling price (Rs)\\n1,Thing,Acme,10\\n2,Other,Zed,20\\n")
+elif q == "slow":
+    time.sleep(60)
+elif q == "tree":  # a child of its own, to prove Cancel ends the whole process group
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    open("grandchild.pid", "w").write(str(child.pid))
+    time.sleep(60)
+elif q == "bad":
+    sys.exit(3)
+'''
+SWEEP_STAND_IN = "import sys\nprint('sweep stand-in', sys.argv[1:])\n"
+FAKE_LISTS = {"pins": [{"pin": f"10000{i}", "region": "R", "city": "C", "area": f"A{i}"} for i in range(5)],
+              "keywords": [{"keyword": f"kw{i}", "category": "Cat"} for i in range(8)], "loaded": "2026-01-05T09:00:00+05:30"}
+
+
+class _Server:
+    """The real Handler on a free port; call(method, path, body) -> (status, parsed JSON or bytes)."""
+    def __enter__(self):
+        self.srv = ThreadingHTTPServer((HOST, 0), Handler)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *exc):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def call(self, method, path, body=None, ctype="application/json"):
+        conn = http.client.HTTPConnection(HOST, self.srv.server_address[1], timeout=30)
+        data = None if body is None else json.dumps(body)
+        conn.request(method, path, data, {"Content-Type": ctype} if data is not None else {})
+        r = conn.getresponse()
+        raw = r.read()
+        conn.close()
+        try:
+            return r.status, json.loads(raw)
+        except ValueError:
+            return r.status, raw
+
+
+def _wait(cond, seconds=10):
+    end = time.time() + seconds
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _t_estimate(root):
+    cases = json.loads((HERE / "test" / "estimate_cases.json").read_text(encoding="utf-8"))
+    defaults = {**sweep.DEFAULT_CONFIG, "enabled": True}
+    for c in cases:
+        pins = [{"pin": f"p{i}"} for i in range(c["pins"])]
+        words = [{"keyword": f"k{i}"} for i in range(c["keywords"])]
+        cfg = {**defaults, **c["config"], "exclude_pins": [p["pin"] for p in pins[:c.get("excluded_pins", 0)]],
+               "exclude_keywords": [k["keyword"] for k in words[:c.get("excluded_keywords", 0)]]}
+        got = estimate(cfg, {"pins": pins, "keywords": words}, c["pace"])
+        for key, want in c["expect"].items():
+            assert got[key] == want, (c["name"], key, got[key], want)
+
+
+def _t_pace(root):
+    def rec(minutes, requests, status="done", start="2026-01-05T09:00:00+05:30"):
+        end = datetime.fromisoformat(start) + timedelta(minutes=minutes)
+        return {"run_id": "x", "start": start, "end": end.isoformat(), "status": status, "blinkit_requests": requests}
+
+    assert pace_min_per_request([]) == DEFAULT_PACE == 1.25
+    two = [rec(20, 10), rec(30, 10)]
+    assert pace_min_per_request(two) == 1.25                                 # fewer than 3 usable runs
+    assert pace_min_per_request(two + [rec(40, 10)]) == 3.0                  # median of 2, 3, 4
+    noise = [rec(5, 4), rec(50, 10, "capped"), rec(50, 10, "partial"), rec(50, 10, "stopped"), {"status": "done"},
+             {"status": "done", "blinkit_requests": 9, "start": "bad", "end": "bad"}, rec(0, 10)]
+    assert pace_min_per_request(two + [rec(40, 10)] + noise) == 3.0           # under 5 requests, not done, broken: ignored
+    twenty_one = [rec(100, 10)] + [rec(10, 10) for _ in range(20)]            # only the newest 20 count
+    assert pace_min_per_request(twenty_one) == 1.0
+    assert pace_min_per_request([rec(12.5, 10), rec(12.5, 10), rec(12.5, 10)]) == 1.25
+
+
+def _t_schedule_progress_stop(root):
+    sweep.write_json(sweep.DIR / "lists.json", FAKE_LISTS)
+    with _Server() as srv:
+        code, d = srv.call("GET", "/schedule")
+        assert code == 200 and d["running"] is None and d["pace_min_per_request"] == 1.25 and d["lists"]["pins"]
+        assert d["estimate"] == estimate(d["config"], d["lists"], 1.25) and d["estimate"]["requests"] == 5
+        code, d = srv.call("POST", "/schedule/stop", {})
+        assert code == 409 and d == {"error": "No sweep is running."}
+        assert not (sweep.DIR / "stop.json").exists()
+        lock = sweep.take_lock("2026-01-05_090000")
+        lock.update(pins_done=4, pins_total=20, requests_used=4)
+        code, d = srv.call("GET", "/schedule")
+        run = d["running"]
+        assert run["run_id"] == "2026-01-05_090000" and (run["pins_done"], run["pins_total"], run["requests_used"]) == (4, 20, 4)
+        assert run["started_at"] and run["stop_requested"] is False
+        code, d = srv.call("POST", "/schedule/stop", {})
+        assert code == 200 and d["stopping"] is True and d["running"]["stop_requested"] is True
+        assert sweep.stop_requested("2026-01-05_090000") and not sweep.stop_requested("2026-01-05_100000")
+        lock.close()
+        code, d = srv.call("POST", "/schedule/stop", {})
+        assert code == 409
+        startup()                                                              # a restarted portal forgets old requests
+        assert not (sweep.DIR / "stop.json").exists()
+        code, d = srv.call("POST", "/schedule/stop", None)
+        assert code == 415                                                      # still needs a JSON POST
+
+
+def _t_schedule_run(root):
+    sweep.write_json(sweep.DIR / "lists.json", FAKE_LISTS)
+    with _Server() as srv:
+        code, d = srv.call("POST", "/schedule/run", {})
+        assert code == 200 and d["started"] is True and d["estimate"]["requests"] == 5
+        assert _wait(lambda: "sweep stand-in ['--now']" in (sweep.DIR / "sweep.log").read_text(encoding="utf-8"))
+        lock = sweep.take_lock("2026-01-05_090000")
+        assert srv.call("POST", "/schedule/run", {})[0] == 409                  # a run is going
+        lock.close()
+        sweep.update_state(tripped={"at": "2026-01-05T09:00:00+05:30", "error": "x"})
+        assert srv.call("POST", "/schedule/run", {})[0] == 409                  # the breaker has tripped
+
+
+def selftest():
+    import tempfile
+    global PASSWORD, SCRIPT, OUT_DIR, SWEEP_SCRIPT
+    PASSWORD = ""
+    Handler.log_message = lambda self, *args: None  # keep the test output readable
+    tests = [f for name, f in list(globals().items()) if name.startswith("_t_")]
+    for fn in tests:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            sweep.DIR, sweep.GEOCODE_CACHE, sweep.SUPABASE_ENV = root / "sweeps", root / "geocode.json", root / "supabase.env"
+            sweep.supabase_http = sweep._offline  # no test reaches Supabase or Blinkit
+            SCRIPT, OUT_DIR, SWEEP_SCRIPT = root / "stand_in.py", root, root / "sweep_stand_in.py"
+            SCRIPT.write_text(STAND_IN, encoding="utf-8")
+            SWEEP_SCRIPT.write_text(SWEEP_STAND_IN, encoding="utf-8")
+            fn(root)
+            print("ok", fn.__name__)
+    print("selftest passed")
+
+
+def startup():
+    """Before serving: forget a stop request left from before the portal restarted."""
+    sweep.clear_stop()
+
+
 if __name__ == "__main__":
-    print(f"Portal: http://{HOST}:{PORT}/")
-    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
+    if "--selftest" in sys.argv[1:]:
+        selftest()
+    else:
+        startup()
+        print(f"Portal: http://{HOST}:{PORT}/")
+        ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
