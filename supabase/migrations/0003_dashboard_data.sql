@@ -121,6 +121,7 @@ declare
   c int;
   a date;
   b date;
+  lim int := 366;
 begin
   if jsonb_typeof(f) is distinct from 'object' then
     raise exception 'Filters need "from" and "to" dates (YYYY-MM-DD).';
@@ -147,7 +148,10 @@ begin
     raise exception 'The "from" date is after the "to" date.';
   end if;
   -- lookback: extra days an internal caller (m_sos_trend's rotation look-back) may add; capped at R - 1, so no caller can stretch the limit further.
-  if b - a + 1 > 366 + least(greatest(coalesce(lookback, 0), 0), public.cycle_window_days() - 1) then
+  if coalesce(lookback, 0) > 0 then
+    lim := 366 + least(lookback, public.cycle_window_days() - 1);  -- cycle_window_days lives in 0004; only reached with a look-back
+  end if;
+  if b - a + 1 > lim then
     raise exception 'The date range is longer than 366 days.';
   end if;
   return query select a, b;
