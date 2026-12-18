@@ -186,6 +186,7 @@ def take_lock(run_id):
     except BlockingIOError:
         fh.close()
         return None
+    os.ftruncate(fh.fileno(), 0)  # a reader must never see the previous run's text before RunLock writes
     clear_stop()
     started = now().isoformat(timespec="seconds")
     return RunLock(fh, {"pid": os.getpid(), "since": started, "run_id": run_id, "started_at": started,
@@ -645,8 +646,10 @@ def start_run(run_id, lock):
                        "top_n": cfg["top_n"], "cycle": cycle})
         raise
     finally:
-        clear_stop()  # a stop request never outlives its run, whichever way the run ended
-        lock.close()
+        try:
+            clear_stop()  # a stop request never outlives its run, whichever way the run ended
+        finally:
+            lock.close()  # released even if clear_stop raises
         push_runs([run_id])  # right after the run's files and runs.jsonl line; a failed push waits for a tick
 
 
@@ -1361,6 +1364,29 @@ def _t_progress_and_stop():
     else:
         raise AssertionError("expected RuntimeError from start_run")
     assert not (DIR / "stop.json").exists() and lock_holder() is None
+    # take_lock empties the file before writing, so a reader never sees the previous run's text
+    (DIR / "run.lock").write_text('{"run_id": "old"}' + " " * 2000, encoding="utf-8")
+    lock = take_lock("p7")
+    assert len((DIR / "run.lock").read_bytes()) == LOCK_BYTES and lock_holder()["run_id"] == "p7"
+    lock.close()
+    # the lock is released even when clearing the stop request raises
+    lock = take_lock("p8")
+    real_clear = globals()["clear_stop"]
+
+    def boom():
+        raise OSError("clear failed")
+
+    globals()["clear_stop"] = boom
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            start_run("p8", lock)
+    except OSError:
+        pass
+    else:
+        raise AssertionError("expected OSError from clear_stop")
+    finally:
+        globals()["clear_stop"] = real_clear
+    assert lock_holder() is None
 
 
 def _t_migration():
