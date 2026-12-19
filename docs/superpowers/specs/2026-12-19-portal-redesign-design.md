@@ -65,7 +65,7 @@ Out of scope:
    - **Durable record:** the job is written to `scrape/sweeps/quick_job.json` (id, pid, process group, start time, args, state, output file paths) and updated on every state change; output goes to files, not memory.
    - **One at a time:** a new `POST /quick` is refused (409) while the recorded process is alive.
    - **Portal restarts:** on start, the portal reads the record; a job whose process is still alive is shown as running and can be cancelled; a job whose process is gone is marked done or failed from its output files.
-   - Quick checks count against nothing new: they keep today's behaviour towards the daily limit.
+   - **Daily limit (owner decision 2026-12-19, replaces "count against nothing new"):** a quick check reserves its results pages against the daily Blinkit limit. `POST /quick` calls `reserve_requests(day, cap, max_pages)` (all or nothing, one locked state update, India date) after input validation and the one-at-a-time check, so a refused or invalid request never costs budget. Not enough left is a 409: "Not enough of today's Blinkit requests left: this quick check needs N, M left." A cancelled or failed check keeps its reservation, since it may already have sent requests. The page says so, and disables Run quick check, with the reason, when fewer requests are left than the chosen pages. `POST /run` is unchanged.
 
 ## 5. Page behaviour (from the prototype)
 
@@ -106,10 +106,11 @@ Out of scope:
   - pace median, including the fallback;
   - stop request (a stopped run records `stopped` and pushes what it has);
   - quick-check job: start, status, cancel (whole process group), only one at a time, and pickup after a portal restart (live and dead process);
+  - quick-check budget: `reserve_requests` (exact fit allowed, over refused with no change, n=1 same as `reserve_request`); `/quick` raises today's count by exactly max_pages, is refused with 409 and no change when too few are left, and invalid input or a second concurrent check never consumes budget;
   - stop request: ignored for another run, cleared at run start and end, 409 with no run;
   - `POST /run` unchanged (existing behaviour and tests);
   - `estimate` cases: 1 term × 20 PINs; 36 terms × 20 PINs over the limit; overlap; 0 PINs; no run times.
-- **JS:** `node --test` on the page's pure helpers, which are exported the same way as in the dashboard: estimate, day grouping in IST, badge mapping and time remaining. The cases match the Python `estimate` tests.
+- **JS:** `node --test` on the page's pure helpers, which are exported the same way as in the dashboard: estimate, day grouping in IST, badge mapping, time remaining and the quick-check disabled reason. The cases match the Python `estimate` tests.
 - **Browser:**
   - Open the real portal with the sweep off; start nothing.
   - Drive the settings estimate.
