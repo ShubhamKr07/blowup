@@ -350,7 +350,7 @@ td.n,th.n{text-align:right}
 <div id="pg-qc" role="tabpanel" aria-labelledby="tab-qc" hidden>
   <section class="block" style="margin-top:6px">
     <h2>Quick check <span class="not-sent"><svg class="i"><use href="#i-info"/></svg>Not sent to the dashboard</span></h2>
-    <p style="color:var(--muted);margin-bottom:12px;max-width:70ch">Look up one search term at one PIN to see what Blinkit shows right now. Results stay on this screen. It sends one request to Blinkit per results page and does not count toward today's limit.</p>
+    <p style="color:var(--muted);margin-bottom:12px;max-width:70ch">Look up one search term at one PIN to see what Blinkit shows right now. Results stay on this screen. It uses one of today's Blinkit requests per results page and counts toward the daily limit.</p>
     <div class="panel">
       <div class="qc-grid">
         <div class="field"><label for="qKw">Search term</label><input type="text" id="qKw" list="kwList" autocomplete="off"><datalist id="kwList"></datalist><p class="help">Pick from the list or type any term.</p></div>
@@ -361,6 +361,7 @@ td.n,th.n{text-align:right}
           <div class="latlon"><div class="field"><label for="qLat">Latitude</label><input type="text" id="qLat" placeholder="Looked up from the PIN"></div><div class="field"><label for="qLon">Longitude</label><input type="text" id="qLon" placeholder="Looked up from the PIN"></div></div>
           <p class="help" style="font-size:13px;color:var(--muted);margin-top:4px">Leave both empty to use the centre of the PIN.</p></details></div>
         <div class="full" style="display:flex;gap:12px;align-items:center"><button class="btn primary" id="qGo"><svg class="i"><use href="#i-play"/></svg>Run quick check</button><button class="btn" id="qCancel" hidden>Cancel check</button><span class="fb" id="qFb"></span></div>
+        <div class="full" style="margin-top:-8px"><span class="reason" id="qWhy" hidden></span></div>
       </div>
     </div>
     <div class="panel results" id="qRes" hidden>

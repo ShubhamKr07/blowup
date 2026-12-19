@@ -154,6 +154,14 @@
     };
   }
 
+  // Why Run quick check cannot start: a quick check reserves one request per results page against the daily limit.
+  // '' when it can (or when `pages` is not a number: the form says that itself).
+  function quickReason(pages, cap, usedToday) {
+    const left = Math.max(0, cap - usedToday);
+    if (!Number.isInteger(pages) || pages <= left) return '';
+    return `${left ? `Only ${left} of today's Blinkit requests ${left === 1 ? 'is' : 'are'}` : 'No Blinkit requests are'} left${left ? '' : ' today'}, and this quick check needs ${pages}. Try fewer results pages, or wait until tomorrow.`;
+  }
+
   // 'HH:MM IST' for today, 'tomorrow HH:MM IST' for another day.
   function whenLabel(iso, nowMs) {
     const p = istParts(iso);
@@ -248,7 +256,7 @@
   const QUICK_RETRIES = 3;
   const retryDelay = (failures) => (failures > QUICK_RETRIES ? null : 2000 * 2 ** (failures - 1));
 
-  const api = { DEFAULT_PACE, renderCheck, numberField, retryDelay, istParts, clockAdd, dayLabel, groupRunsByDay, badgeFor, finishMessage, timeRemaining,
+  const api = { DEFAULT_PACE, renderCheck, numberField, retryDelay, quickReason, istParts, clockAdd, dayLabel, groupRunsByDay, badgeFor, finishMessage, timeRemaining,
     estimate, planText, startText, whenLabel, nextRun, sweepState, diffSettings, plural, duration };
   if (typeof module !== 'undefined') module.exports = api;
   else window.PortalHelpers = api;

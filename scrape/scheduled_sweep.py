@@ -143,17 +143,23 @@ def update_state(**changes):
     return change_state(apply)
 
 
-def reserve_request(day, cap):
-    """Count one Blinkit request for day before it is sent, unless the day's count has reached cap.
-    Check and count are one locked step, so the ceiling holds even with the portal writing at the same time."""
+def reserve_requests(day, cap, n):
+    """Count n Blinkit requests for day before they are sent, unless that would take the day's count past cap.
+    All or nothing: never a partial reservation. Check and count are one locked step, so the ceiling holds
+    even with the portal writing at the same time."""
     def take(state):
         counts = dict(state.get("requests", {}))
-        if counts.get(day, 0) >= cap:
+        if counts.get(day, 0) + n > cap:
             return False
-        counts[day] = counts.get(day, 0) + 1
+        counts[day] = counts.get(day, 0) + n
         state["requests"] = dict(sorted(counts.items())[-7:])  # keep a week
         return True
     return change_state(take)
+
+
+def reserve_request(day, cap):
+    """Count one Blinkit request for day before it is sent, unless the day's count has reached cap."""
+    return reserve_requests(day, cap, 1)
 
 
 LOCK_BYTES = 512  # run.lock is rewritten in place at this fixed size, so a reader never sees half of it
@@ -749,6 +755,16 @@ def _t_config_and_lock():
     assert load_state()["requests"]["2026-01-01"] == 200
     assert reserve_request("2026-01-01", 201) is True and reserve_request("2026-01-01", 201) is False
     assert load_state()["requests"]["2026-01-01"] == 201
+    # reserve_requests: exact fit allowed, over refused with nothing changed, n=1 same as reserve_request
+    assert reserve_requests("2026-01-02", 10, 4) is True and load_state()["requests"]["2026-01-02"] == 4
+    assert reserve_requests("2026-01-02", 10, 6) is True and load_state()["requests"]["2026-01-02"] == 10   # exact fit
+    before = load_state()
+    assert reserve_requests("2026-01-02", 10, 1) is False and load_state() == before
+    assert reserve_requests("2026-01-03", 10, 11) is False and "2026-01-03" not in load_state()["requests"]   # no partial
+    assert reserve_requests("2026-01-03", 5, 5) is True and load_state()["requests"]["2026-01-03"] == 5
+    assert reserve_requests("2026-01-03", 5, 1) is False and reserve_request("2026-01-03", 5) is False
+    assert reserve_requests("2026-01-03", 6, 1) is True and load_state()["requests"]["2026-01-03"] == 6
+    assert reserve_request("2026-01-03", 7) is True and load_state()["requests"]["2026-01-03"] == 7
     assert lock_holder() is None
     held = take_lock("r1")
     assert held is not None and take_lock("r2") is None

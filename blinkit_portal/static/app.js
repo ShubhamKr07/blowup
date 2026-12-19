@@ -99,7 +99,7 @@
     clearTimeout(pollTimer);
     pollTimer = setTimeout(() => load(false), (S && S.running) || starting || sending ? POLL_RUNNING_MS : POLL_IDLE_MS);
   }
-  function renderAll() { renderStatus(); renderRuns(); renderPlan(); renderReload(); }
+  function renderAll() { renderStatus(); renderRuns(); renderPlan(); renderReload(); renderQuickGate(); }
 
   // ---- status strip ---------------------------------------------------------------------------------------------
   function renderStatus() {
@@ -541,10 +541,20 @@
   }
   $('#qPin').onchange = () => { $('#qOther').hidden = $('#qPin').value !== 'other'; };
   function quickBusy(on) {
+    quick.busy = on;
     $('#qGo').classList.toggle('busy', on);
-    $('#qGo').disabled = on;
     $('#qCancel').hidden = !on;
+    renderQuickGate();
   }
+  // Run is off while a check runs, or while today's requests left cannot cover the chosen pages.
+  function renderQuickGate() {
+    const why = S ? H.quickReason(Number($('#qPages').value), S.config.daily_request_cap, S.requests_today) : '';
+    $('#qGo').disabled = !!quick.busy || !!why;
+    $('#qGo').setAttribute('aria-describedby', why ? 'qWhy' : '');
+    $('#qWhy').hidden = !why;
+    $('#qWhy').replaceChildren(...(why ? [ic('info'), why] : []));
+  }
+  $('#qPages').addEventListener('input', renderQuickGate);
   $('#qGo').onclick = async () => {
     const kw = $('#qKw').value.trim(), pv = $('#qPin').value, pin = pv === 'other' ? $('#qPinFree').value.trim() : pv, f = $('#qFb');
     $('#qFreeErr').textContent = '';

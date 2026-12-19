@@ -156,3 +156,13 @@ test('retryDelay backs off for 3 failures, then gives up', () => {
   assert.deepEqual([1, 2, 3].map(H.retryDelay), [2000, 4000, 8000]);
   assert.equal(H.retryDelay(4), null);
 });
+
+test('quickReason: why Run quick check is disabled, from the requests left today', () => {
+  assert.equal(H.quickReason(1, 100, 99), '');                      // exactly enough
+  assert.equal(H.quickReason(5, 100, 95), '');
+  assert.equal(H.quickReason(2, 100, 99), "Only 1 of today's Blinkit requests is left, and this quick check needs 2. Try fewer results pages, or wait until tomorrow.");
+  assert.equal(H.quickReason(3, 100, 98), "Only 2 of today's Blinkit requests are left, and this quick check needs 3. Try fewer results pages, or wait until tomorrow.");
+  assert.equal(H.quickReason(1, 100, 100), "No Blinkit requests are left today, and this quick check needs 1. Try fewer results pages, or wait until tomorrow.");
+  assert.equal(H.quickReason(1, 100, 120), "No Blinkit requests are left today, and this quick check needs 1. Try fewer results pages, or wait until tomorrow.");
+  assert.equal(H.quickReason(NaN, 100, 100), '');                   // an invalid page count is the form's own message
+});

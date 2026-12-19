@@ -264,12 +264,19 @@ def quick_monitor(job_id):
         time.sleep(QUICK_POLL)
 
 
-def quick_start(argv, query):
-    """Start the search and return the job record, or None while another quick check is running."""
+def quick_start(argv, query, pages):
+    """Start the search; return (job, None), or (None, why) when another quick check is running or today's
+    Blinkit requests cannot cover its `pages`. The pages are reserved against the daily limit only here, after
+    validation and the one-at-a-time check, so a refused request never costs budget. A quick check that is
+    later cancelled or fails keeps its reservation: it may already have sent requests."""
     with QUICK_LOCK:
         job = quick_refresh()
         if job and job["state"] == "running":
-            return None
+            return None, "A quick check is already running."
+        day, cap = sweep.now().date().isoformat(), sweep.load_config()["daily_request_cap"]
+        if not sweep.reserve_requests(day, cap, pages):
+            left = max(0, cap - sweep.load_state().get("requests", {}).get(day, 0))
+            return None, f"Not enough of today's Blinkit requests left: this quick check needs {pages}, {left} left."
         if job:
             (sweep.DIR / job["log"]).unlink(missing_ok=True)  # only the latest check's output is kept
         job_id = secrets.token_hex(6)
@@ -282,7 +289,7 @@ def quick_start(argv, query):
         sweep.write_json(quick_path(), job)
         QUICK_PROCS[job_id] = proc
     threading.Thread(target=quick_monitor, args=(job_id,), daemon=True).start()
-    return job
+    return job, None
 
 
 def quick_public(job, with_result=False):
@@ -471,9 +478,9 @@ class Handler(BaseHTTPRequestHandler):
             argv, query = build_argv({**data, "max_pages": pages})
         except ValueError as exc:
             return self.send(400, json.dumps({"error": str(exc)}))
-        job = quick_start(argv, query)
+        job, why = quick_start(argv, query, pages)
         if job is None:
-            return self.send(409, json.dumps({"error": "A quick check is already running."}))
+            return self.send(409, json.dumps({"error": why}))
         self.send(200, json.dumps(quick_public(job)))
 
     def post_quick_cancel(self, job_id):
@@ -778,6 +785,44 @@ def _t_quick(root):
     time.sleep(0.5)
     kill_group(dead.pid, dead)
     assert dead.returncode is not None
+
+
+def _t_quick_budget(root):
+    """A quick check reserves its results pages against the daily Blinkit limit (owner decision 2026-12-19)."""
+    sweep.write_json(sweep.DIR / "lists.json", FAKE_LISTS)
+    day = sweep.now().date().isoformat()
+    used = lambda: sweep.load_state().get("requests", {}).get(day, 0)
+    cap = sweep.load_config()["daily_request_cap"]
+    done = lambda srv, j: _wait(lambda: srv.call("GET", f"/quick/{j['id']}")[1]["state"] != "running")
+    with _Server() as srv:
+        code, job = srv.call("POST", "/quick", {"query": "fast", "max_pages": 3})
+        assert code == 200 and used() == 3 and done(srv, job)
+        code, job = srv.call("POST", "/quick", {"query": "fast"})                        # default 1 page
+        assert code == 200 and used() == 4 and done(srv, job)
+        assert srv.call("GET", "/schedule")[1]["requests_today"] == 4                  # the meter sees it
+        # invalid input never consumes budget
+        for bad in ({"query": "fast", "max_pages": 6}, {"query": "fast", "max_pages": "x"}, {"query": ""},
+                    {"query": "fast", "pin_code": "12"}):
+            assert srv.call("POST", "/quick", bad)[0] == 400 and used() == 4, bad
+        # not enough left: 409 with a plain message, count unchanged
+        sweep.reserve_requests(day, cap, cap - 4 - 2)                                  # leaves exactly 2
+        assert used() == cap - 2
+        code, err = srv.call("POST", "/quick", {"query": "fast", "max_pages": 3})
+        assert code == 409 and used() == cap - 2
+        assert err == {"error": "Not enough of today's Blinkit requests left: this quick check needs 3, 2 left."}
+        code, job = srv.call("POST", "/quick", {"query": "fast", "max_pages": 2})        # exact fit
+        assert code == 200 and used() == cap and done(srv, job)
+        code, err = srv.call("POST", "/quick", {"query": "fast", "max_pages": 1})
+        assert code == 409 and used() == cap and err["error"].endswith("needs 1, 0 left.")
+    # a second concurrent quick check is refused without taking budget; a cancelled check keeps its reservation
+    with _Server() as srv:
+        sweep.update_state(requests={day: 0})
+        code, tree = srv.call("POST", "/quick", {"query": "tree", "max_pages": 2})
+        assert code == 200 and used() == 2
+        assert srv.call("POST", "/quick", {"query": "fast", "max_pages": 4}) == (409, {"error": "A quick check is already running."})
+        assert used() == 2
+        assert srv.call("POST", f"/quick/{tree['id']}/cancel", {})[0] == 200 and used() == 2
+        assert srv.call("POST", "/run", {"query": ""})[0] == 400 and used() == 2        # /run is untouched
 
 
 def _t_quick_timeout(root):
